@@ -39,6 +39,14 @@ class CollectionFiltersTest {
             listOf(playlist),
             filterCollectionEntries(index, "", kind = "playlist", date = "2020", collections = true)
         )
+        assertEquals(
+            listOf(album, playlist),
+            filterCollectionEntries(index, "", date = "01/02/2020", collections = true, albumDate = "1990")
+        )
+        assertEquals(
+            listOf(playlist),
+            filterCollectionEntries(index, "", date = "2020", collections = true, albumDate = "2000")
+        )
         assertEquals("", collectionDate(unknown))
         assertTrue(filterCollectionEntries(index, "", date = "1980", collections = true).isEmpty())
         assertEquals(3, filterCollectionEntries(index, "", collections = true).size)

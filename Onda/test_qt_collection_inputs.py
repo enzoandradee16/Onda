@@ -23,6 +23,107 @@ class CollectionInputTests(unittest.TestCase):
         self.assertEqual(self.ws.albumReleaseText({'album': 'Discovery'}), 'Discovery')
         self.assertEqual(self.ws.albumReleaseText({}), '')
 
+    def test_collection_date_supports_digits_and_calendar(self):
+        from PySide6.QtCore import QObject, QMetaObject
+        from PySide6.QtTest import QTest
+        from qt_desktop_ui import create_application, close_application
+
+        app, engine, bridge = create_application(complete=False)
+        ws = engine.workspace
+        window = engine.rootObjects()[0]
+
+        def find(item, name):
+            if item.objectName() == name:
+                return item
+            return next(
+                (found for child in item.childItems() if (found := find(child, name))),
+                None,
+            )
+
+        try:
+            ws.selectPage('playlists')
+            self.settle()
+            filters = find(window.contentItem(), 'collectionTrackFilters')
+            toggle = find(window.contentItem(), 'collectionFiltersToggle')
+            self.assertFalse(filters.isVisible())
+            self.assertTrue(QMetaObject.invokeMethod(toggle, 'click'))
+            self.settle()
+            self.assertTrue(filters.isVisible())
+            field = find(window.contentItem(), 'collectionDateFilter')
+            field.setProperty('text', '29022024')
+            QMetaObject.invokeMethod(field, 'textEdited')
+            QTest.qWait(200)
+            self.assertEqual(ws.collectionFilterModel.filters['date'], '2024-02-29')
+            field.setProperty('text', '29022023')
+            QMetaObject.invokeMethod(field, 'textEdited')
+            QTest.qWait(200)
+            self.assertEqual(ws.collectionFilterModel.filters['date'], '2024-02-29')
+
+            button = find(field, 'collectionDateFilterCalendarButton')
+            self.assertTrue(QMetaObject.invokeMethod(button, 'clicked'))
+            self.settle()
+            popup = field.findChild(QObject, 'collectionDateFilterCalendar')
+            self.assertTrue(popup.property('visible'))
+            calendar = popup.property('contentItem')
+            weekday = find(calendar, 'collectionCalendarWeekday_0')
+            month = find(calendar, 'collectionDateFilterCalendarMonth')
+            for language, short_name, thursday_column, month_name, typed_date in (
+                ('en', 'Sun', 4, 'February', '02292024'),
+                ('es', 'lun', 3, 'febrero', '29022024'),
+                ('pt-BR', 'dom.', 4, 'fevereiro', '29022024'),
+            ):
+                ws.setSetting('language', language)
+                self.settle()
+                self.assertEqual(weekday.property('text'), short_name)
+                self.assertEqual(month.property('displayText'), month_name)
+                self.assertEqual(field.property('text'), typed_date)
+                first = find(calendar, 'collectionCalendarDay_1')
+                thursday = find(calendar, f'collectionCalendarWeekday_{thursday_column}')
+                self.assertAlmostEqual(
+                    first.x() + first.width() / 2,
+                    thursday.x() + thursday.width() / 2,
+                    delta=1,
+                )
+
+            day = find(calendar, 'collectionCalendarDay_14')
+            self.assertTrue(QMetaObject.invokeMethod(day, 'clicked'))
+            QTest.qWait(200)
+            self.assertEqual(field.property('text'), '14022024')
+            self.assertEqual(ws.collectionFilterModel.filters['date'], '2024-02-14')
+            for language, digits, iso in (
+                ('pt-BR', '15/02/2024', '2024-02-15'),
+                ('es', '16/02/2024', '2024-02-16'),
+                ('en', '02/17/2024', '2024-02-17'),
+                ('en', '02182024', '2024-02-18'),
+            ):
+                ws.setSetting('language', language)
+                field.setProperty('text', digits)
+                self.assertTrue(field.property('acceptableInput'))
+                QMetaObject.invokeMethod(field, 'textEdited')
+                QTest.qWait(200)
+                self.assertEqual(ws.collectionFilterModel.filters['date'], iso)
+                self.assertEqual(field.property('text'), digits)
+
+            ws.setSetting('language', 'pt-BR')
+            ws.options.update(
+                spotifyPlaylistsVisible=True,
+                spotifyPlaylists=[
+                    {'id': 'a', 'title': 'A', 'created_at': '2024-02-14'},
+                    {'id': 'b', 'title': 'B', 'created_at': '2024-02-15'},
+                ],
+            )
+            ws.optionsChanged.emit()
+            self.settle()
+            spotify_date = find(window.contentItem(), 'spotifyCollectionDateFilter')
+            spotify_list = find(window.contentItem(), 'spotifyAccountPlaylists')
+            self.assertEqual(spotify_list.property('count'), 2)
+            spotify_date.setProperty('text', '14022024')
+            QMetaObject.invokeMethod(spotify_date, 'textEdited')
+            self.settle()
+            self.assertEqual(spotify_list.property('count'), 1)
+        finally:
+            close_application(engine, bridge)
+
     def test_effects_destination_adds_selected_catalog_track_without_opening_or_playing(
         self,
     ):

@@ -102,6 +102,66 @@ class ToolsRedesignTest {
         }
     }
 
+    @Test fun opensAndSavesCollectionsWithCompactTrackFilters() {
+        ready()
+        val vm = androidx.lifecycle.ViewModelProvider(compose.activity)[OndaViewModel::class.java]
+        val library = runBlocking { CollectionsLibrary.read() }
+        try {
+            compose.runOnIdle {
+                vm.collection.value =
+                    JSONObject().put(
+                        "title",
+                        "Coleção de teste"
+                    ).put(
+                        "subtitle",
+                        "Artista de teste"
+                    ).put(
+                        "kind",
+                        "album"
+                    ).put(
+                        "tracks",
+                        JSONArray().put(
+                            JSONObject().put(
+                                "title",
+                                "Faixa de teste"
+                            ).put(
+                                "artists",
+                                JSONArray().put("Artista de teste")
+                            ).put("source_url", "https://example.com/track")
+                        )
+                    )
+            }
+            open("Coleção")
+            compose.onNodeWithText("Importar").performClick()
+            compose.onNodeWithTag("collection-card").performScrollTo()
+            compose.onNode(
+                hasContentDescription("Mais ações") and hasAnyAncestor(hasTestTag("collection-card"))
+            ).performClick()
+            compose.onNodeWithText("Salvar coleção").performClick()
+            compose.waitUntil(10000) {
+                runBlocking { CollectionsLibrary.read() }.any {
+                    it.optString("title") ==
+                        "Coleção de teste"
+                }
+            }
+            compose.onNodeWithText("Salvos").performScrollTo().performClick()
+            compose.onNodeWithText("Coleção de teste").assertExists()
+            capture("collections")
+            compose.onNodeWithText("Coleção de teste").performClick()
+            compose.onNodeWithTag("collection-list").performScrollToNode(hasText("Faixa de teste"))
+            compose.onNodeWithText("Faixa de teste").assertExists()
+            compose.onNodeWithTag("collection-list").performScrollToNode(hasTestTag("collection-title-filter"))
+            compose.onNodeWithText("Artista").assertDoesNotExist()
+            compose.onNodeWithText("Filtros").performClick()
+            compose.onNodeWithText("Artista").assertExists()
+            compose.onNodeWithText("Filtros").performClick()
+            compose.onNodeWithText("Artista").assertDoesNotExist()
+        } finally {
+            compose.runOnIdle { vm.collection.value = JSONObject() }
+            runBlocking { CollectionsLibrary.write(library) }
+        }
+    }
+
     @Test fun allToolsKeepTheirActionsAndSettingsUseCategories() {
         ready()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -109,7 +169,6 @@ class ToolsRedesignTest {
         val vm = androidx.lifecycle.ViewModelProvider(compose.activity)[OndaViewModel::class.java]
         val previous = JSONObject(OndaStore.settings.value.toString())
         val history = OndaStore.history.value
-        val library = runBlocking { CollectionsLibrary.read() }
         val monitors = mutableListOf<Instrumentation.ActivityMonitor>()
         fun selectFile(file: File) {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
@@ -194,45 +253,6 @@ class ToolsRedesignTest {
             compose.onNodeWithText("Salvar alterações").performScrollTo().assertIsEnabled()
             instrumentation.removeMonitor(monitors.removeAt(0))
             compose.runOnIdle {
-                vm.collection.value =
-                    JSONObject().put(
-                        "title",
-                        "Coleção de teste"
-                    ).put(
-                        "subtitle",
-                        "Artista de teste"
-                    ).put(
-                        "kind",
-                        "album"
-                    ).put(
-                        "tracks",
-                        JSONArray().put(
-                            JSONObject().put(
-                                "title",
-                                "Faixa de teste"
-                            ).put(
-                                "artists",
-                                JSONArray().put("Artista de teste")
-                            ).put("source_url", "https://example.com/track")
-                        )
-                    )
-            }
-            open("Coleção")
-            compose.onNodeWithText("Importar").performClick()
-            compose.onNodeWithText("Salvar coleção").performScrollTo().performClick()
-            compose.waitUntil(10000) {
-                runBlocking { CollectionsLibrary.read() }.any {
-                    it.optString("title") ==
-                        "Coleção de teste"
-                }
-            }
-            compose.onNodeWithText("Salvos").performScrollTo().performClick()
-            compose.onNodeWithText("Coleção de teste").assertExists()
-            capture("collections")
-            compose.onNodeWithText("Coleção de teste").performClick()
-            compose.onNodeWithTag("collection-list").performScrollToNode(hasText("Faixa de teste"))
-            compose.onNodeWithText("Faixa de teste").assertExists()
-            compose.runOnIdle {
                 OndaStore.history.value =
                     listOf(
                         HistoryItem(
@@ -270,10 +290,7 @@ class ToolsRedesignTest {
             compose.runOnIdle {
                 OndaStore.history.value = history
                 OndaStore.saveSettings(previous)
-                vm.collection.value =
-                    JSONObject()
             }
-            runBlocking { CollectionsLibrary.write(library) }
         }
     }
 }

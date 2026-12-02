@@ -30,11 +30,11 @@ internal fun collectionDate(row: JSONObject): String = if (row.optString("kind")
         }.orEmpty()
     }
 else row.cleanString("created_at").ifBlank { row.cleanString("creation_date") }
-internal fun collectionDateMatches(value: String, query: String): Boolean {
-    val q = query.trim()
-    if (q.isBlank()) return true
-    val term = if (Regex("\\d{2}/\\d{2}/\\d{4}").matches(q)) q.split('/').reversed().joinToString("-") else q
-    return value.isNotBlank() && value.startsWith(term)
+private val slashCollectionDate = Regex("\\d{2}/\\d{2}/\\d{4}")
+
+private fun collectionDatePrefix(query: String): String {
+    val trimmed = query.trim()
+    return if (slashCollectionDate.matches(trimmed)) trimmed.split('/').reversed().joinToString("-") else trimmed
 }
 internal data class CollectionFilterEntry(
     val row: JSONObject,
@@ -71,18 +71,21 @@ internal fun filterCollectionEntries(
     album: String = "",
     kind: String = "",
     date: String = "",
-    collections: Boolean = false
+    collections: Boolean = false,
+    albumDate: String = date
 ): List<JSONObject> {
     fun terms(value: String) = collectionFold(value).split(Regex("\\s+")).filter(String::isNotBlank)
     val names = terms(query)
     val artists = terms(artist)
     val albums = terms(album)
+    val datePrefix = collectionDatePrefix(date)
+    val albumDatePrefix = if (albumDate == date) datePrefix else collectionDatePrefix(albumDate)
     return index.filter { entry ->
         (kind.isBlank() || entry.kind == kind) &&
             names.all { it in if (collections) entry.all else entry.title } &&
             artists.all { it in entry.artist } &&
             albums.all { it in entry.album } &&
-            collectionDateMatches(entry.date, date)
+            entry.date.startsWith(if (entry.kind == "album") albumDatePrefix else datePrefix)
     }.map { it.row }
 }
 

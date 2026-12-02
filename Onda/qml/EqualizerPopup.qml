@@ -145,6 +145,7 @@ Popup {
             }
             OndaScrollView {
                 id: bandScroll
+                implicitWidth: 0
                 Layout.fillWidth: true
                 Layout.preferredHeight: 260
                 contentWidth: Math.max(availableWidth, bank.implicitWidth)

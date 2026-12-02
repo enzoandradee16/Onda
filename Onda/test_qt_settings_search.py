@@ -44,11 +44,11 @@ class SettingsSearchLocationTests(unittest.TestCase):
 
         self.case = queue_tests.PlaybackQueueDrawerTests()
         self.case.setUp()
-        from PySide6.QtCore import QObject, QMetaObject
+        from PySide6.QtCore import QObject
 
+        self.case.engine.workspace.showSettings()
         self.popup = self.case.window.findChild(QObject, 'settingsPopup')
         self.search = self.popup.findChild(QObject, 'settingsSearch')
-        QMetaObject.invokeMethod(self.popup, 'open')
         self.case.settle()
 
     def tearDown(self):

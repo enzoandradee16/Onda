@@ -313,7 +313,7 @@ class DesktopWorkspace(QObject):
         self.timer.timeout.connect(self.tick)
         self._event.connect(self.on_event, Qt.ConnectionType.QueuedConnection)
         bridge.appearanceChanged.connect(self.from_bridge)
-        bridge.appearanceChanged.connect(self.refresh_tray_style)
+        bridge.appearanceChanged.connect(self.refresh_open_tray_style)
         bridge.equalizerChanged.connect(self.from_bridge)
         bridge.config_provider = self.config
         for index, job in enumerate(self.library.load_queue()):
@@ -982,7 +982,13 @@ class DesktopWorkspace(QObject):
             self.bridge.preferences.update(
                 {k: v for k, v in self.settings.items() if k in self.defaults}
             )
-            self.bridge.appearanceChanged.emit()
+            if key in (
+                'theme_mode', 'theme_accent', 'theme_background',
+                'album_player_background', 'pure_black_separators',
+                'pure_light_borders', 'interface_font', 'interface_font_size',
+                'interface_spacing', 'qt_animations',
+            ):
+                self.bridge.appearanceChanged.emit()
         finally:
             self.syncing = False
         if key == 'playback_prepare_ahead':
@@ -1007,6 +1013,7 @@ class DesktopWorkspace(QObject):
     def from_bridge(self):
         if self.syncing:
             return
+        updates = {}
         for key in (
             'theme_mode',
             'theme_accent',
@@ -1015,13 +1022,14 @@ class DesktopWorkspace(QObject):
             'jukebox_gradual_transition',
             'jukebox_transition_seconds',
         ):
-            self.settings[key] = self.bridge.preferences.get(
-                key, self.settings.get(key)
-            )
+            value = self.bridge.preferences.get(key, self.settings.get(key))
+            if self.settings.get(key) != value:
+                updates[key] = value
+        if not updates:
+            return
+        self.settings.update(updates)
         self.settingsChanged.emit()
         self.save_timer.start()
-        if self.tray:
-            self.tray.setIcon(QGuiApplication.windowIcon())
 
     def persist(self, strict=False):
         self.save_timer.stop()
@@ -2834,10 +2842,13 @@ class DesktopWorkspace(QObject):
     def queueActionEnabled(self, action, identity):
         from workflow_status import can_act
 
+        if identity:
+            job = self.job_by_id(identity)
+            return job is not None and can_act(job['state'], action)
         return any(
             can_act(job['state'], action)
             for job in self.jobs
-            if (job['id'] == identity if identity else job.get('checked'))
+            if job.get('checked')
         )
 
     @Slot(str, result=str)
@@ -2945,6 +2956,8 @@ class DesktopWorkspace(QObject):
         self.setOption('collectionCoverage', result.get('coverage_summary', ''))
         self.setOption('collectionReference', '')
         self.options['playlistTitle'] = result.get('title', '')
+        self.options['collectionSubtitle'] = result.get('subtitle') or ''
+        self.options['collectionCover'] = result.get('cover_url') or ''
         self.options['loadedPlaylistUrl'] = result.get(
             '_collection_url', self.options['playlistUrl']
         )
@@ -3096,6 +3109,12 @@ class DesktopWorkspace(QObject):
             except (ValueError, TypeError):
                 row['date_display'] = row['date']
         self.models['history'].replace(rows)
+
+    def refresh_history_after_write(self):
+        if self.currentPage == 'history':
+            self.refresh_history()
+        else:
+            self.image_history_by_source = None
 
     def request_history_details(self, identity):
         if self.currentPage != 'history' or identity in self.history_requested:
@@ -3362,20 +3381,24 @@ class DesktopWorkspace(QObject):
         self._index_jobs()
         query = self.options.get('queueQuery', '').casefold()
         state = self.options.get('queueState', 'Todos')
-        rows = [
-            job
-            for job in self.jobs
-            if (state == 'Todos' or job['state'] == state)
-            and query in (job.get('display_name', '') + ' ' + job['url']).casefold()
-        ]
-        self.models['queue'].replace([self.queue_record(job) for job in rows])
-        self.models['links'].replace(
-            [
-                self.queue_record(job)
-                for job in self.jobs
-                if job.get('ui_origin') == 'links'
-            ]
-        )
+        rows, links = [], []
+        self._scheduled_pauses = []
+        for job in self.jobs:
+            if job['state'] == 'Pausado' and job.get('_pause_reason') == 'schedule':
+                self._scheduled_pauses.append(job)
+            is_link = job.get('ui_origin') == 'links'
+            matches = (state == 'Todos' or job['state'] == state) and (
+                not query
+                or query in (job.get('display_name', '') + ' ' + job['url']).casefold()
+            )
+            if matches or is_link:
+                record = self.queue_record(job)
+                if matches:
+                    rows.append(record)
+                if is_link:
+                    links.append(record)
+        self.models['queue'].replace(rows)
+        self.models['links'].replace(links)
         self.refresh_queue_summary()
 
     def refresh_queue_summary(self):
@@ -3417,7 +3440,7 @@ class DesktopWorkspace(QObject):
 
     @Slot(str, result=bool)
     def queuePlaybackEnabled(self, identity):
-        job = next((row for row in self.jobs if row['id'] == identity), None)
+        job = self.job_by_id(identity)
         return bool(
             job
             and job.get('mode') in ('mp3', 'm4a', 'flac', 'original', 'mp4', 'video')
@@ -3490,27 +3513,30 @@ class DesktopWorkspace(QObject):
             future.add_done_callback(finished)
 
     def enqueue_tracks(self, records, start=False):
+        from contextlib import ExitStack
+
         added = []
-        batch = {}
         try:
-            for record in records:
-                added.extend(
-                    self.enqueue(
-                        [record['source_url']],
-                        overrides=dict(
-                            self.music_overrides(record),
-                            playlist_title=self.options['playlistTitle'],
-                        ),
-                        start=start,
-                        defer_start=True,
-                        batch=batch,
+            with ExitStack() as connections:
+                batch = {'connections': connections}
+                for record in records:
+                    added.extend(
+                        self.enqueue(
+                            [record['source_url']],
+                            overrides=dict(
+                                self.music_overrides(record),
+                                playlist_title=self.options['playlistTitle'],
+                            ),
+                            start=start,
+                            defer_start=True,
+                            batch=batch,
+                        )
                     )
-                )
         finally:
             # One visual/database update for a playlist, including partial failure.
             if added:
                 self.refresh_queue()
-                self.save_queue()
+                self.save_queue(background=True)
                 self.notify(str(len(added)) + ' ' + tr('itens adicionados à fila'))
         if start:
             self.start_queue({job['id'] for job in added})
@@ -3574,11 +3600,18 @@ class DesktopWorkspace(QObject):
                 queue_original=len(self.jobs),
             )
             job.setdefault('display_name', url)
-            duplicate = (
-                self.library.find_duplicate(url, job['mode'])
-                if config.get('detect_duplicates')
-                else None
-            )
+            duplicate = None
+            if config.get('detect_duplicates'):
+                if batch is None:
+                    duplicate = self.library.find_duplicate(url, job['mode'])
+                else:
+                    if 'db' not in batch:
+                        batch['db'] = batch['connections'].enter_context(
+                            self.library.connect()
+                        )
+                    duplicate = self.library.find_duplicate(
+                        url, job['mode'], db=batch['db']
+                    )
             if duplicate:
                 self.confirm(
                     'Duplicata encontrada',
@@ -3673,13 +3706,13 @@ class DesktopWorkspace(QObject):
         if len(self.active) >= limit:
             return
         started = False
-        pending = any(
-            job['state'] == 'Na fila' and self.in_queue_scope(job) for job in self.jobs
-        )
         reserve = RESERVES.get(self.settings.get('memory_reserve'), 0)
         available = (
             available_memory_mb()
-            if reserve and pending and len(self.active) < limit
+            if reserve and any(
+                job['state'] == 'Na fila' and self.in_queue_scope(job)
+                for job in self.jobs
+            )
             else None
         )
         waiting = available is not None and available < reserve
@@ -4069,7 +4102,7 @@ class DesktopWorkspace(QObject):
         if identity == 'finished':
             key = event['id']
             self.active.pop(key, None)
-            job = next((job for job in self.jobs if job['id'] == key), None)
+            job = self.job_by_id(key)
             if job:
                 job['interrupted'] = bool(event['cancelled'])
                 if event['success']:
@@ -4112,11 +4145,11 @@ class DesktopWorkspace(QObject):
             if self.options.get('queueQuery'):
                 self.refresh_queue()
             else:
+                record = self.queue_record(job)
                 for model in (self.models['queue'], self.models['links']):
-                    for index, row in enumerate(model.rows):
-                        if row['id'] == identity:
-                            model.update(index, **self.queue_record(job))
-                            break
+                    index = model.index_for_id(identity)
+                    if index >= 0:
+                        model.update(index, **record)
                 self.refresh_queue_summary()
             return
         if kind in CHOICES:
@@ -4128,7 +4161,7 @@ class DesktopWorkspace(QObject):
             self.library.add_history(
                 event['path'], Path(event['path']).suffix.lstrip('.')
             )
-            self.refresh_history()
+            self.refresh_history_after_write()
             self.notify('Arquivo exportado.')
         if kind == 'file' and event.get('path'):
             if job:
@@ -4141,7 +4174,7 @@ class DesktopWorkspace(QObject):
                 event.get('mode') or (job or {}).get('mode', ''),
                 (job or {}).get('url', ''),
             )
-            self.refresh_history()
+            self.refresh_history_after_write()
         if job:
             updates = {}
             if kind in ('progress', 'stage', 'processing', 'file', 'done'):
@@ -4204,7 +4237,7 @@ class DesktopWorkspace(QObject):
             self.library.add_history(
                 result['path'], Path(result['path']).suffix.lstrip('.')
             )
-            self.refresh_history()
+            self.refresh_history_after_write()
         text = (
             result.get('message')
             if isinstance(result, dict)
@@ -5136,14 +5169,11 @@ class DesktopWorkspace(QObject):
         elif (
             allowed or (self.running and self.manual_queue)
         ) and not self.schedule_blocked:
-            for job in self.jobs:
-                if (
-                    allowed
-                    and job['state'] == 'Pausado'
-                    and job.get('_pause_reason') == 'schedule'
-                ):
+            if allowed and self._scheduled_pauses:
+                for job in self._scheduled_pauses:
                     job['state'] = 'Na fila'
                     job.pop('_pause_reason', None)
+                self.refresh_queue()
             if self.running:
                 self.fill_queue()
             elif self.settings.get('schedule_enabled') and any(
@@ -5260,7 +5290,7 @@ class DesktopWorkspace(QObject):
             self.tray_menu.addAction(tr('Baixar pendentes'), self.start_queue)
             self.tray_menu.addAction(tr('Parar downloads'), self.stop_queue)
             self.tray_menu.addAction(tr('Sair'), lambda: self.requestClose(True))
-            self.refresh_tray_style()
+            self.tray_menu.aboutToShow.connect(self.refresh_tray_style)
             # Windows' native tray menu ignores QWidget styles and rounded corners.
             # Use our Qt popup there; other platforms retain their tray integration.
             if sys.platform != 'win32':
@@ -5274,6 +5304,11 @@ class DesktopWorkspace(QObject):
             )
         except OSError:
             self.shell = None
+
+    def refresh_open_tray_style(self):
+        menu = getattr(self, 'tray_menu', None)
+        if menu is not None and menu.isVisible():
+            self.refresh_tray_style()
 
     def refresh_tray_style(self):
         menu = getattr(self, 'tray_menu', None)
@@ -5306,7 +5341,6 @@ class DesktopWorkspace(QObject):
             if menu is not None:
                 from PySide6.QtGui import QCursor
 
-                self.refresh_tray_style()
                 menu.popup(QCursor.pos())
                 menu.activateWindow()
             return

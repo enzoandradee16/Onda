@@ -11,12 +11,11 @@ class NavigationGroupTests(unittest.TestCase):
     settle = fixtures.PlaybackQueueDrawerTests.settle
 
     def test_settings_category_buttons_reorder_the_sidebar(self):
-        from PySide6.QtCore import QObject, QMetaObject, QPointF, Qt
+        from PySide6.QtCore import QObject, QPointF, Qt
         from PySide6.QtTest import QTest
 
+        self.ws.settingsCategoryRequested.emit('Aparência')
         popup = self.window.findChild(QObject, 'settingsPopup')
-        popup.setProperty('category', 'Aparência')
-        QMetaObject.invokeMethod(popup, 'open')
         for _ in range(4):
             self.settle()
 

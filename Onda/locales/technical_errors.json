@@ -449,6 +449,31 @@
       "en": "Sign in to confirm your age",
       "pt-BR": "Entre na sua conta para confirmar sua idade",
       "es": "Inicia sesión para confirmar tu edad"
+    },
+    {
+      "en": "Discarded cached audio",
+      "pt-BR": "Áudio em cache descartado",
+      "es": "Se descartó el audio de la caché"
+    },
+    {
+      "en": "Empty audio stream",
+      "pt-BR": "Fluxo de áudio vazio",
+      "es": "Flujo de audio vacío"
+    },
+    {
+      "en": "Invalid IPC frame",
+      "pt-BR": "Quadro IPC inválido",
+      "es": "Trama IPC no válida"
+    },
+    {
+      "en": "Missing image",
+      "pt-BR": "Imagem ausente",
+      "es": "Falta la imagen"
+    },
+    {
+      "en": "No complete audio cache",
+      "pt-BR": "Não há uma cópia completa do áudio em cache",
+      "es": "No hay una copia completa del audio en caché"
     }
   ],
   "unknown": {

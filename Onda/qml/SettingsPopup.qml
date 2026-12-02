@@ -15,7 +15,9 @@ Popup {
     modal: true
     focus: true
     onOpened: workspace.invoke("tools_status", {})
+    onAboutToHide: search.forceActiveFocus()
     property string category: "Geral"
+    readonly property var settingValues: workspace.preferences
     onCategoryChanged: if (category === "Desempenho" && visible)
         workspace.invoke("cache_report", {background: true})
     readonly property int actionColumns: settingsScroll.availableWidth >= 560 * bridge.fontScale ? 2 : 1
@@ -32,9 +34,9 @@ Popup {
             }
         });
     }
-    readonly property int resultCount: workspace.settingsFields.filter(function (field) {
-        return (field.key !== "pure_black_separators" || workspace.preferences.theme_mode === "Preto puro") && (field.key !== "pure_light_borders" || workspace.preferences.theme_mode === "Claro puro") && workspace.settingsSearchMatches(search.text, field);
-    }).length
+    readonly property int resultCount: searching ? workspace.settingsFields.filter(function (field) {
+        return (field.key !== "pure_black_separators" || bridge.theme === "Preto puro") && (field.key !== "pure_light_borders" || bridge.theme === "Claro puro") && workspace.settingsSearchMatches(search.text, field);
+    }).length : 0
     background: Card { tintPopup: true; color: popup.backgroundColor }
     enter: Transition {
         NumberAnimation {
@@ -142,22 +144,29 @@ Popup {
                     }
                     Repeater {
                         model: workspace.settingsFields
-                        OptionField {
-                            id: settingsField
+                        Loader {
+                            id: fieldLoader
                             required property var modelData
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             Layout.maximumWidth: parent.width
-                            field: modelData
-                            secondaryText: popup.secondaryText
-                            settings: true
-                            showCategory: popup.searching
-                            onCategoryRequested: function (category) {
-                                popup.category = category;
-                                search.clear();
-                                popup.showSetting(settingsField);
+                            active: popup.visible
+                                && (modelData.key !== "pure_black_separators" || bridge.theme === "Preto puro")
+                                && (modelData.key !== "pure_light_borders" || bridge.theme === "Claro puro")
+                                && (popup.searching ? workspace.settingsSearchMatches(search.text, modelData) : modelData.category === popup.category)
+                            visible: active
+                            sourceComponent: OptionField {
+                                field: fieldLoader.modelData
+                                current: popup.settingValues[fieldLoader.modelData.key]
+                                secondaryText: popup.secondaryText
+                                settings: true
+                                showCategory: popup.searching
+                                onCategoryRequested: function (category) {
+                                    popup.category = category;
+                                    search.clear();
+                                    popup.showSetting(fieldLoader);
+                                }
                             }
-                            visible: (modelData.key !== "pure_black_separators" || workspace.preferences.theme_mode === "Preto puro") && (modelData.key !== "pure_light_borders" || workspace.preferences.theme_mode === "Claro puro") && (popup.searching ? workspace.settingsSearchMatches(search.text, modelData) : modelData.category === popup.category)
                         }
                     }
                     ColumnLayout {

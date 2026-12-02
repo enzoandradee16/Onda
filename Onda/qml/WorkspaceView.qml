@@ -6,20 +6,28 @@ Loader {
     id: page
     property string lastWorkspacePage: "catalog"
     readonly property string current: workspace.currentPage
-    onCurrentChanged: if (current !== "jukebox") lastWorkspacePage = current
-    sourceComponent: ["catalog", "playlists", "history"].includes(lastWorkspacePage) ? library : ["downloads", "queue"].includes(lastWorkspacePage) ? downloads : tools
+    property bool opened: current !== "jukebox"
+    onCurrentChanged: {
+        if (current !== "jukebox") {
+            lastWorkspacePage = current
+            opened = true
+        }
+    }
+    readonly property string activeWorkspacePage: current === "jukebox" ? lastWorkspacePage : current
+    active: opened
+    sourceComponent: ["catalog", "playlists", "history"].includes(activeWorkspacePage) ? library : ["downloads", "queue"].includes(activeWorkspacePage) ? downloads : tools
     asynchronous: false
     Component {
         id: library
-        LibraryView { mode: page.lastWorkspacePage }
+        LibraryView { mode: page.activeWorkspacePage }
     }
     Component {
         id: downloads
-        DownloadsView {}
+        DownloadsView { queuePage: page.activeWorkspacePage === "queue" }
     }
     Component {
         id: tools
-        ToolView {}
+        ToolView { mode: page.activeWorkspacePage }
     }
     opacity: 1
     onLoaded: {

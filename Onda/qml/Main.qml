@@ -4,6 +4,8 @@ import QtQuick.Window
 
 ApplicationWindow {
     readonly property alias popupTintLayers: shell.popupTintLayers
+    readonly property alias cardSurface: shell.cardSurface
+    readonly property bool hasPopupTint: shell.controlTintLevel > 0
     readonly property alias controlTintLevel: shell.controlTintLevel
     width: Math.min(1360, Screen.desktopAvailableWidth)
     height: Math.min(900, Screen.desktopAvailableHeight)

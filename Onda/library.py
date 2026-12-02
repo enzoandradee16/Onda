@@ -1,7 +1,7 @@
 """Local queue/history, without account credentials or session tokens."""
 
 from datetime import datetime
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 from pathlib import Path
 import sqlite3
@@ -208,13 +208,13 @@ class LibraryStore:
                 tuple(row.get(key, '') for key in fields),
             )
 
-    def find_duplicate(self, source, mode):
+    def find_duplicate(self, source, mode, *, db=None):
         from duplicate_links import source_key
 
         key = source_key(source)
         if not key:
             return None
-        with self.connect() as db:
+        with (self.connect() if db is None else nullcontext(db)) as db:
             rows = db.execute(
                 'SELECT path FROM history WHERE source_key=? AND mode_key=? ORDER BY id DESC',
                 (key, str(mode).lower()),

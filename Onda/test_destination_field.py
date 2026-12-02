@@ -15,9 +15,8 @@ class DestinationFieldTests(unittest.TestCase):
         from PySide6.QtCore import QObject, QMetaObject, QPointF, Qt
         from PySide6.QtTest import QTest
 
+        self.ws.settingsCategoryRequested.emit('Downloads')
         popup = self.window.findChild(QObject, 'settingsPopup')
-        popup.setProperty('category', 'Downloads')
-        QMetaObject.invokeMethod(popup, 'open')
         for _ in range(4):
             self.settle()
 

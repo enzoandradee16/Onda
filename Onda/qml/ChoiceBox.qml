@@ -4,7 +4,8 @@ import QtQuick.Controls
 
 ComboBox {
     id: control
-    displayText: bridge.translate(currentText)
+    property var formatChoice: text => bridge.translate(text)
+    displayText: control.formatChoice(currentText)
     background: Rectangle {
         radius: 14
         color: Qt.alpha(bridge.palette.input, 1 - .36 * (control.Window.window?.controlTintLevel ?? 0))
@@ -35,7 +36,7 @@ ComboBox {
         width: Math.max(0, control.popup.availableWidth - 8)
         highlighted: control.highlightedIndex === index
         readonly property bool selected: control.currentIndex === index
-        text: bridge.translate(String(control.textRole ? modelData[control.textRole] : modelData))
+        text: control.formatChoice(String(control.textRole ? modelData[control.textRole] : modelData))
         contentItem: Label {
             text: option.text
             font: option.font

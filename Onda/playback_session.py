@@ -99,18 +99,7 @@ def save(workspace, strict=False, background=False):
                 if bridge.model and not bridge.model.get('_stream')
                 else None
             ),
-            'seconds': (
-                bridge.sourcePosition
-                if bridge.model
-                else next(
-                    (
-                        row.get('restore_seconds', 0)
-                        for i, row in enumerate(bridge.playlist)
-                        if i == bridge.queue_index
-                    ),
-                    0,
-                )
-            ),
+            'seconds': bridge.sourcePosition,
             'position': bridge.position,
             'phase': bridge.phase,
             'params': bridge._params,

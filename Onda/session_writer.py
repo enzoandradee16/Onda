@@ -14,6 +14,7 @@ class SessionWriter:
         self.generation = 0
         self.lock = threading.Lock()
         self.last = None
+        self._last_data = None
         self._queue_source = None
         self._queue_json = None
 
@@ -25,8 +26,11 @@ class SessionWriter:
         def write():
             if generation != self.generation:
                 return
+            if data == self._last_data:
+                return
             raw = self.encode(data)
             if raw == self.last:
+                self._last_data = data
                 return
             temporary = self.target.with_suffix(f'.{generation}.tmp')
             try:
@@ -35,6 +39,7 @@ class SessionWriter:
                     if generation == self.generation:
                         temporary.replace(self.target)
                         self.last = raw
+                        self._last_data = data
             finally:
                 temporary.unlink(missing_ok=True)
 

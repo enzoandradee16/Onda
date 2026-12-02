@@ -246,9 +246,11 @@ internal class JukeboxController(
         if (!normal || !gradual() || !state.value.playing || state.value.paused) return
         val target = normalNextIndex()
         val ready = target != null && preparedModels.containsKey(playbackQueue.value[target].optString("_queue_id"))
-        normalEndGain = if (!ready) (normalRemaining() / transitionSeconds()).toFloat().coerceIn(0f, 1f) else 1f
+        val remaining = normalRemaining()
+        val transition = transitionSeconds()
+        normalEndGain = if (!ready) (remaining / transition).toFloat().coerceIn(0f, 1f) else 1f
         applyGain()
-        if (switchMinutes.value > 0 || target == null || normalRemaining() > transitionSeconds() + .5 ||
+        if (switchMinutes.value > 0 || target == null || remaining > transition + .5 ||
             switchRequest.get() != null ||
             switchModels.isNotEmpty() ||
             autoplayQueueId.isNotBlank()
@@ -340,7 +342,7 @@ internal class JukeboxController(
     }
     fun nextTrack() {
         if (autoplayQueueId.isNotBlank() || switchRequest.get() != null) return
-        val rows = playbackQueue.value.toMutableList()
+        val rows = playbackQueue.value
         val target = nextPlaybackIndex(rows.size, nextQueueIndex - 1, queueRepeat.value)
         if (target in rows.indices) {
             playQueued(target)

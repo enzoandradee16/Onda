@@ -61,6 +61,22 @@ class CatalogCompletenessTests(unittest.TestCase):
                 )
             self.assertEqual(tr("ONDA", lang), "ONDA")
 
+    def test_desktop_settings_labels_and_help_have_translations(self):
+        from i18n import patterns
+
+        schema = Path(__file__).parent / 'settings_schema' / 'desktop.json'
+        fields = json.loads(schema.read_text(encoding='utf-8'))['fields']
+        for language in ('en', 'es'):
+            for field in fields:
+                for key in ('label', 'hint', 'section'):
+                    value = field.get(key)
+                    if value:
+                        self.assertTrue(
+                            value in catalog(language)
+                            or any(p.fullmatch(value) for p, _, _ in patterns(language)),
+                            (language, field['key'], key),
+                        )
+
     def test_every_literal_translated_ui_call_is_covered(self):
         unchanged = {
             "Zoom",

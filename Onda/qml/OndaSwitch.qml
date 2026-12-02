@@ -14,8 +14,9 @@ Switch {
         radius: 13
         color: control.checked ? bridge.palette.accent : (bridge.palette.mode === "Preto puro" ? "#40464e" : bridge.palette.mode === "Claro puro" ? "#b5bbc3" : bridge.palette.line)
         Behavior on color {
+            enabled: control.visible && bridge.animations
             ColorAnimation {
-                duration: bridge.animations ? 130 : 0
+                duration: 130
             }
         }
         Rectangle {

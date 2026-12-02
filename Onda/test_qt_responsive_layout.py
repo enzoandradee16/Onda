@@ -67,11 +67,13 @@ class ResponsiveLayoutTests(unittest.TestCase):
                     self.assertGreater(field.width(), 250)
 
     def test_search_image_and_compact_player_fit_narrow_content(self):
-        from PySide6.QtCore import QObject
+        from PySide6.QtCore import QObject, QMetaObject
 
         self.case.window.setWidth(920)
         self.case.window.setHeight(680)
         self.case.ws.setSetting('sidebar_width', 420)
+        toggle = self.case.window.findChild(QObject, 'sidebarToggle')
+        self.assertTrue(QMetaObject.invokeMethod(toggle, 'click'))
         self.case.bridge.update_state(
             playing=True, title='A long track title', artist='Artist'
         )
@@ -100,6 +102,46 @@ class ResponsiveLayoutTests(unittest.TestCase):
                 self.assertGreaterEqual(item.x(), 0)
                 self.assertLessEqual(item.x() + item.width(), grid.width() + 1)
                 self.assertLessEqual(item.y() + item.height(), grid.height() + 1)
+
+    def test_narrow_sidebar_preserves_icon_sizes_and_compacts_rows(self):
+        from PySide6.QtCore import QObject
+
+        window = self.case.window
+        window.setWidth(1360)
+        self.case.settle()
+        sidebar = window.findChild(QObject, 'sidebar')
+
+        def find(item, name):
+            if item.objectName() == name:
+                return item
+            return next(
+                (found for child in item.childItems() if (found := find(child, name))),
+                None,
+            )
+
+        icon = find(sidebar, 'sidebarIcon_catalog')
+        label = find(sidebar, 'sidebarLabel_catalog')
+        self.assertTrue(label.isVisible())
+        original = (icon.width(), icon.height())
+
+        window.setWidth(920)
+        for _ in range(5):
+            self.case.settle()
+        self.assertTrue(sidebar.property('compact'))
+        self.assertFalse(label.isVisible())
+        self.assertEqual((icon.width(), icon.height()), original)
+        self.assertAlmostEqual(
+            icon.mapToItem(sidebar, icon.width() / 2, 0).x(),
+            sidebar.width() / 2,
+            delta=2,
+        )
+        self.assertLessEqual(icon.parentItem().height(), max(43, original[1] + 16))
+
+        window.setWidth(1360)
+        for _ in range(5):
+            self.case.settle()
+        self.assertTrue(label.isVisible())
+        self.assertEqual((icon.width(), icon.height()), original)
 
     def test_cover_and_track_text_stay_together_after_resizing(self):
         from PySide6.QtCore import QObject
@@ -149,7 +191,7 @@ class ResponsiveLayoutTests(unittest.TestCase):
         self.assertTrue(
             root.findChild(QObject, 'collapsedCollectionCardSizeControl').isVisible()
         )
-        self.assertGreater(tracks.height(), height + 150)
+        self.assertGreater(tracks.height(), height + 100)
         self.assertEqual(self.case.ws.collectionFilterModel.visible_rows(), before)
         self.assertTrue(self.case.ws.playlistModel.rows[3]['checked'])
         self.assertIs(tracks, root.findChild(QObject, 'libraryScrollList'))

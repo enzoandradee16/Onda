@@ -13,9 +13,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -25,8 +25,10 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable fun CollectionsPage(vm: OndaViewModel, onConnectSpotify: () -> Unit = {}) {
     val collection by vm.collection.collectAsStateWithLifecycle()
+    var showCollectionDetails by remember { mutableStateOf(false) }
     var referenceResult by remember { mutableStateOf("") }
     val compareFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri !=
@@ -40,6 +42,7 @@ import org.json.JSONObject
                 )
             ) {
                 referenceResult = it.optString("message")
+                showCollectionDetails = referenceResult.isNotBlank()
                 file.delete()
             }
         }
@@ -57,6 +60,7 @@ import org.json.JSONObject
         )
     }
     var advanced by rememberSaveable { mutableStateOf(false) }
+    var showTrackFilters by rememberSaveable { mutableStateOf(false) }
     var moreActions by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     val libraryScope = rememberCoroutineScope()
@@ -76,6 +80,7 @@ import org.json.JSONObject
     var artistFilter by rememberSaveable { mutableStateOf("") }
     var albumFilter by rememberSaveable { mutableStateOf("") }
     var releaseFilter by rememberSaveable { mutableStateOf("") }
+    var showLibraryFilters by rememberSaveable { mutableStateOf(false) }
     var libraryQuery by rememberSaveable { mutableStateOf("") }
     var libraryKind by rememberSaveable { mutableStateOf("") }
     var releaseDate by rememberSaveable { mutableStateOf("") }
@@ -93,15 +98,10 @@ import org.json.JSONObject
                     savedIndex,
                     libraryQuery,
                     kind = libraryKind,
-                    collections = true
-                ).filter { row ->
-                    collectionDateMatches(
-                        collectionDate(row),
-                        if (row.optString("kind") ==
-                            "album"
-                        ) releaseDate else creationDate
-                    )
-                },
+                    date = creationDate,
+                    collections = true,
+                    albumDate = releaseDate
+                ),
                 librarySort,
                 libraryDescending
             )
@@ -220,125 +220,198 @@ import org.json.JSONObject
                 TextButton(onClick = { selected = emptySet() }) { UiText("Limpar seleção") }
             }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            Button(onClick = { enqueue(true) }, enabled = chosen().isNotEmpty() && !adding) { UiText("Baixar agora") }
-            TextButton(onClick = {
-                enqueue(false)
-            }, enabled = chosen().isNotEmpty() && !adding) { UiText("Adicionar aos downloads") }
-            TextButton(
-                onClick = { vm.collectionToPlayback(if (selected.isEmpty()) visible else chosen()) },
-                enabled =
-                visible.isNotEmpty() && requestedFilters == settledFilters && !busy
-            ) { UiText("Usar em reprodução") }
-        }
-    }
-    NavigableList(
-        Modifier.fillMaxSize().imePadding().padding(horizontal = 20.dp),
-        navigationId = "collection",
-        state = listState
-    ) {
-        item { ToolHeading("Coleção") }
-        item {
-            OutlinedTextField(
-                url,
-                {
-                    url = it
-                },
-                label = {
-                    UiText("Link da playlist ou álbum")
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                    imeAction = androidx.compose.ui.text.input.ImeAction.Go
-                ),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = {
-                    if (!busy &&
-                        url.isNotBlank()
-                    ) {
-                        libraryTab = 1
-                        vm.loadCollection(url, options)
-                    }
-                })
-            )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Button(
-                onClick = {
-                    if (busy) vm.cancel() else {
-                        libraryTab = 1
-                        vm.loadCollection(url, options)
-                    }
-                },
-                enabled =
-                busy || url.isNotBlank()
-            ) {
-                UiText(
-                    if (busy) "Cancelar" else if (tracks.isNotEmpty() &&
-                        collection.optString("_collection_url") == url
-                    ) "Atualizar" else "Carregar"
-                )
+                onClick = { vm.collectionToPlayback(if (selected.isEmpty()) visible else chosen()) },
+                enabled = visible.isNotEmpty() && requestedFilters == settledFilters &&
+                    (selected.isEmpty() || chosenTracks.isNotEmpty()) && !busy
+            ) { UiText("Usar em reprodução") }
+            var downloadActions by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { downloadActions = true }, enabled = chosenTracks.isNotEmpty() && !adding) {
+                    OndaIcon("download", "Downloads", Modifier.size(22.dp))
+                }
+                DropdownMenu(downloadActions, { downloadActions = false }) {
+                    DropdownMenuItem(text = { UiText("Baixar agora") }, onClick = {
+                        downloadActions = false
+                        enqueue(true)
+                    })
+                    DropdownMenuItem(text = { UiText("Adicionar aos downloads") }, onClick = {
+                        downloadActions = false
+                        enqueue(false)
+                    })
+                }
             }
         }
-        item { ToolTabs(listOf("Salvos", "Importar", "Spotify"), libraryTab) { libraryTab = it } }
-        if (libraryTab != 1) item {
-            OutlinedTextField(libraryQuery, {
-                libraryQuery = it
-            }, label = {
-                UiText("Buscar coleções")
-            }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("collection-library-query"))
-            if (libraryTab ==
-                0
-            ) Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+    }
+    if (showLibraryFilters && libraryTab != 1) {
+        var draftKind by rememberSaveable { mutableStateOf(libraryKind) }
+        var draftReleaseDate by rememberSaveable { mutableStateOf(releaseDate) }
+        var draftCreationDate by rememberSaveable { mutableStateOf(creationDate) }
+        var draftSort by rememberSaveable { mutableStateOf(librarySort) }
+        var draftDescending by rememberSaveable { mutableStateOf(libraryDescending) }
+        var clearQuery by rememberSaveable { mutableStateOf(false) }
+        ModalBottomSheet(
+            onDismissRequest = { showLibraryFilters = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                listOf("" to "Todos", "album" to "Álbuns", "playlist" to "Playlists").forEach { (kind, label) ->
-                    FilterChip(
-                        selected =
-                        libraryKind == kind,
-                        onClick = { libraryKind = kind },
-                        label = { UiText(label) }
+                UiText("Filtros e ordenação", style = MaterialTheme.typography.headlineSmall)
+                if (libraryTab == 0) {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        val kinds = listOf("" to "Todos", "album" to "Álbuns", "playlist" to "Playlists")
+                        kinds.forEachIndexed { index, (kind, label) ->
+                            SegmentedButton(
+                                selected = draftKind == kind,
+                                onClick = { draftKind = kind },
+                                shape = SegmentedButtonDefaults.itemShape(index, kinds.size),
+                                icon = {}
+                            ) { UiText(label) }
+                        }
+                    }
+                }
+                val showRelease = libraryTab == 0 && draftKind != "playlist"
+                val showCreation = libraryTab == 2 || draftKind != "album"
+                if (showRelease || showCreation) {
+                    val releaseField: @Composable (Modifier) -> Unit = { modifier ->
+                        OutlinedTextField(draftReleaseDate, { draftReleaseDate = it },
+                            label = { UiText("Data de lançamento") },
+                            leadingIcon = { OndaIcon("collection-calendar", modifier = Modifier.size(18.dp)) },
+                            placeholder = { UiText("AAAA ou AAAA-MM-DD") },
+                            shape = RoundedCornerShape(12.dp),
+                            singleLine = true, modifier = modifier)
+                    }
+                    val creationField: @Composable (Modifier) -> Unit = { modifier ->
+                        OutlinedTextField(draftCreationDate, { draftCreationDate = it },
+                            label = { UiText("Data de criação") },
+                            leadingIcon = { OndaIcon("collection-calendar", modifier = Modifier.size(18.dp)) },
+                            placeholder = { UiText("AAAA ou AAAA-MM-DD") },
+                            shape = RoundedCornerShape(12.dp),
+                            singleLine = true, modifier = modifier)
+                    }
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        if (showRelease && showCreation &&
+                            maxWidth >= 320.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                releaseField(Modifier.weight(1f))
+                                creationField(Modifier.weight(1f))
+                            }
+                        } else {
+                            Column {
+                                if (showRelease) releaseField(Modifier.fillMaxWidth())
+                                if (showCreation) creationField(Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                }
+                if (draftCreationDate.isNotBlank()) UiText(
+                    "Somente coleções com data informada pelo serviço.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                CollectionOrdering(
+                    draftSort, draftDescending,
+                    listOf("" to "Ordem original", "title" to "Nome", "date" to "Data de criação / lançamento"),
+                    { draftSort = it }, { draftDescending = it },
+                    outlined = true
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TextButton(onClick = {
+                        clearQuery = true
+                        draftKind = ""
+                        draftReleaseDate = ""
+                        draftCreationDate = ""
+                        draftSort = ""
+                        draftDescending = false
+                    }, modifier = Modifier.weight(1f)) { UiText("Limpar filtros") }
+                    Button(onClick = {
+                        if (clearQuery) libraryQuery = ""
+                        libraryKind = draftKind
+                        releaseDate = draftReleaseDate
+                        creationDate = draftCreationDate
+                        librarySort = draftSort
+                        libraryDescending = draftDescending
+                        showLibraryFilters = false
+                    }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) { UiText("Aplicar") }
+                }
+            }
+        }
+    }
+    val collectionContent: LazyListScope.() -> Unit = {
+        item { ToolHeading("Coleção") }
+        item {
+            TabRow(
+                selectedTabIndex = libraryTab,
+                containerColor = androidx.compose.ui.graphics.Color.Transparent
+            ) {
+                listOf("Salvos", "Importar", "Spotify").forEachIndexed { index, label ->
+                    Tab(selected = libraryTab == index, onClick = { libraryTab = index },
+                        text = { UiText(label) })
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    url,
+                    {
+                        url = it
+                    },
+                    placeholder = { UiText("Link da playlist ou álbum") },
+                    shape = RoundedCornerShape(14.dp),
+                    singleLine = true,
+                    leadingIcon = { OndaIcon("link", modifier = Modifier.size(20.dp)) },
+                    modifier = Modifier.weight(1f),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Go
+                    ),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = {
+                        if (!busy &&
+                            url.isNotBlank()
+                        ) {
+                            libraryTab = 1
+                            vm.loadCollection(url, options)
+                        }
+                    })
+                )
+                Button(
+                    onClick = {
+                        if (busy) vm.cancel() else {
+                            libraryTab = 1
+                            vm.loadCollection(url, options)
+                        }
+                    },
+                    enabled =
+                    busy || url.isNotBlank()
+                ) {
+                    UiText(
+                        if (busy) "Cancelar" else if (tracks.isNotEmpty() &&
+                            collection.optString("_collection_url") == url
+                        ) "Atualizar" else "Carregar"
                     )
                 }
             }
-            if (libraryTab == 0 &&
-                libraryKind != "playlist"
-            ) OutlinedTextField(releaseDate, {
-                releaseDate = it
-            }, label = {
-                UiText("Data de lançamento")
-            }, placeholder = {
-                UiText("AAAA ou AAAA-MM-DD")
-            }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            if (libraryTab == 2 ||
-                libraryKind != "album"
-            ) OutlinedTextField(creationDate, {
-                creationDate = it
-            }, label = {
-                UiText("Data de criação")
-            }, placeholder = {
-                UiText("AAAA ou AAAA-MM-DD")
-            }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            if (creationDate.isNotBlank()) UiText(
-                "Somente coleções com data informada pelo serviço.",
-                style = MaterialTheme.typography.bodySmall
-            )
-            CollectionOrdering(
-                librarySort,
-                libraryDescending,
-                listOf(
-                    "" to "Ordem original",
-                    "title" to "Nome",
-                    "date" to "Data de criação / lançamento"
-                ),
-                { librarySort = it },
-                { libraryDescending = it }
-            )
-            TextButton(onClick = {
-                libraryQuery = ""
-                libraryKind = ""
-                releaseDate = ""
-                creationDate = ""
-            }) { UiText("Limpar filtros") }
+        }
+        if (libraryTab != 1) item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(libraryQuery, { libraryQuery = it },
+                    placeholder = { UiText("Buscar coleções") },
+                    leadingIcon = { OndaIcon("search", modifier = Modifier.size(20.dp)) },
+                    shape = RoundedCornerShape(14.dp),
+                    singleLine = true, modifier = Modifier.weight(1f).testTag("collection-library-query"))
+                OutlinedButton(onClick = { showLibraryFilters = true }, shape = RoundedCornerShape(14.dp)) {
+                    OndaIcon("collection-filters", modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    UiText("Filtros")
+                }
+            }
         }
         if (libraryTab == 2) {
             item {
@@ -467,24 +540,7 @@ import org.json.JSONObject
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Surface(
-                            Modifier.size(80.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            if (row.cleanString(
-                                    "cover_url"
-                                ).isNotBlank()
-                            ) AsyncImage(
-                                row.cleanString("cover_url"),
-                                translateUi("Capa do álbum"),
-                                Modifier.fillMaxSize(),
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                            )
-                            else Box(contentAlignment = Alignment.Center) {
-                                OndaIcon("album", modifier = Modifier.size(32.dp))
-                            }
-                        }
+                        CollectionArtwork(row)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(row.optString("title"), style = MaterialTheme.typography.titleMedium, maxLines = 2)
                             Text(row.optString("subtitle"), style = MaterialTheme.typography.bodySmall)
@@ -530,21 +586,42 @@ import org.json.JSONObject
                     }
                 }
             }
-            item {
-                OutlinedButton(onClick = {
-                    libraryTab = 1
-                    import.launch(arrayOf("text/*", "application/octet-stream", "application/vnd.ms-excel"))
-                }, modifier = Modifier.fillMaxWidth()) {
-                    OndaIcon("add", modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    UiText("Importar lista")
-                }
-            }
         } else {
-            item {
+            val hasCollection = collection.optString("title").isNotBlank()
+            val collectionMenu: @Composable () -> Unit = {
                 Box {
-                    TextButton(onClick = { moreActions = true }) { UiText("Mais ações") }
+                    if (hasCollection) {
+                        IconButton(onClick = { moreActions = true }) {
+                            OndaIcon("more-vertical", "Mais ações", Modifier.size(22.dp))
+                        }
+                    } else {
+                        TextButton(onClick = { moreActions = true }) { UiText("Mais ações") }
+                    }
                     DropdownMenu(moreActions, { moreActions = false }) {
+                        if (hasCollection) {
+                            DropdownMenuItem(text = { UiText("Salvar coleção") }, onClick = {
+                                moreActions = false
+                                libraryScope.launch {
+                                    val snapshot = JSONObject(collection.toString())
+                                    val next = (
+                                        listOf(snapshot) +
+                                            saved.filter {
+                                                CollectionsLibrary.identity(it) !=
+                                                    CollectionsLibrary.identity(snapshot)
+                                            }
+                                        ).take(30)
+                                    runCatching { CollectionsLibrary.write(next) }.onSuccess {
+                                        saved =
+                                            next
+                                        vm.status.value = "Coleção salva."
+                                    }.onFailure { vm.showNotice("Salvar coleção", "Não foi possível salvar a coleção.") }
+                                }
+                            })
+                            DropdownMenuItem(text = { UiText("Conferir lista importada") }, enabled = !busy, onClick = {
+                                moreActions = false
+                                compareFile.launch(arrayOf("text/*", "application/octet-stream", "application/vnd.ms-excel"))
+                            })
+                        }
                         DropdownMenuItem(text = { UiText("Importar arquivo") }, onClick = {
                             moreActions = false
                             import.launch(arrayOf("text/*", "application/octet-stream", "application/vnd.ms-excel"))
@@ -618,154 +695,100 @@ import org.json.JSONObject
                     }
                 }
             }
+            if (!hasCollection) item { collectionMenu() }
             if (advanced) {
                 comparison?.let { report ->
                     item { Text(collectionSyncSummary(report), style = MaterialTheme.typography.bodySmall) }
                 }
                 item { ToolCard { FormatOptions(options, changed = { options = it }, separated = true) } }
             }
-            if (collection.optString("title").isNotBlank()) item {
+            if (hasCollection) item {
                 ToolCard(Modifier.testTag("collection-card")) {
                     Row(
-                        Modifier.fillMaxWidth().padding(vertical = LayoutSpacing.controls),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(LayoutSpacing.section)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (collection.cleanString(
-                                "cover_url"
-                            ).isNotBlank()
-                        ) AsyncImage(
-                            model = collection.cleanString("cover_url"),
-                            contentDescription = translateUi(
-                                "Capa de ${collection.optString("title")}",
-                                LocalUiLanguage.current
-                            ),
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier.size(88.dp).clip(RoundedCornerShape(10.dp))
-                        )
-                        else Surface(
-                            Modifier.size(88.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                UiText("♫", style = MaterialTheme.typography.headlineLarge)
-                            }
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LayoutSpacing.details)) {
-                            Text(
-                                collection.optString("title"),
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            if (collection.cleanString(
-                                    "subtitle"
-                                ).isNotBlank()
-                            ) Text(
-                                collection.cleanString("subtitle"),
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                        CollectionArtwork(collection)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(collection.optString("title"), style = MaterialTheme.typography.titleMedium, maxLines = 2)
+                            val subtitle = collection.cleanString("subtitle")
+                            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall)
                             UiText(
-                                "${if(collection.optString("kind")=="album") "Álbum" else "Playlist"} · ${tracks.size} músicas",
+                                "${if (collection.optString("kind") == "album") "Álbum" else "Playlist"} · ${tracks.size} músicas",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
+                        collectionMenu()
                     }
-                    OutlinedButton(onClick = {
-                        libraryScope.launch {
-                            val snapshot = JSONObject(collection.toString())
-                            val next = (
-                                listOf(snapshot) +
-                                    saved.filter {
-                                        CollectionsLibrary.identity(it) !=
-                                            CollectionsLibrary.identity(snapshot)
-                                    }
-                                ).take(30)
-                            runCatching { CollectionsLibrary.write(next) }.onSuccess {
-                                saved =
-                                    next
-                                vm.status.value = "Coleção salva."
-                            }.onFailure { vm.showNotice("Salvar coleção", "Não foi possível salvar a coleção.") }
-                        }
-                    }, modifier = Modifier.fillMaxWidth()) { UiText("Salvar coleção") }
-                    if (collection.cleanString(
-                            "coverage_summary"
-                        ).isNotBlank()
-                    ) UiText(
-                        collection.cleanString("coverage_summary"),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    TextButton(enabled = !busy, onClick = {
-                        compareFile.launch(arrayOf("text/*", "application/octet-stream", "application/vnd.ms-excel"))
-                    }) { UiText("Conferir lista importada") }
-                    if (referenceResult.isNotBlank()) UiText(
-                        referenceResult,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    if (collection.cleanString(
-                            "note"
-                        ).isNotBlank()
-                    ) UiText(
-                        collection.cleanString("note"),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
                 }
             }
-            item {
-                OutlinedTextField(filter, {
-                    filter = it
-                }, label = {
-                    UiText("Título")
-                }, modifier = Modifier.fillMaxWidth().testTag("collection-title-filter"), singleLine = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(artistFilter, {
-                        artistFilter = it
-                    }, label = { UiText("Artista") }, modifier = Modifier.weight(1f), singleLine = true)
-                    OutlinedTextField(albumFilter, {
-                        albumFilter = it
-                    }, label = { UiText("Álbum") }, modifier = Modifier.weight(1f), singleLine = true)
-                }
-                OutlinedTextField(releaseFilter, {
-                    releaseFilter = it
-                }, label = {
-                    UiText("Data de lançamento")
-                }, placeholder = {
-                    UiText("AAAA ou AAAA-MM-DD")
-                }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                CollectionOrdering(
-                    trackSort,
-                    trackDescending,
-                    listOf(
-                        "" to "Ordem original",
-                        "title" to "Título",
-                        "artist" to "Artista",
-                        "album" to "Álbum",
-                        "release_date" to "Data de lançamento"
-                    ),
-                    {
-                        trackSort = it
-                    },
-                    {
-                        trackDescending =
-                            it
+            if (hasCollection) item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(filter, { filter = it },
+                        placeholder = { UiText("Título") },
+                        leadingIcon = { OndaIcon("search", modifier = Modifier.size(20.dp)) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f).testTag("collection-title-filter"), singleLine = true)
+                    OutlinedButton(onClick = { showTrackFilters = !showTrackFilters }, shape = RoundedCornerShape(14.dp)) {
+                        OndaIcon("collection-filters", modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        UiText("Filtros")
                     }
-                )
+                }
+                if (showTrackFilters) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(releaseFilter, { releaseFilter = it },
+                        label = { UiText("Data de lançamento") },
+                        placeholder = { UiText("AAAA ou AAAA-MM-DD") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(artistFilter, { artistFilter = it },
+                            label = { UiText("Artista") }, modifier = Modifier.weight(1f), singleLine = true)
+                        OutlinedTextField(albumFilter, { albumFilter = it },
+                            label = { UiText("Álbum") }, modifier = Modifier.weight(1f), singleLine = true)
+                    }
+                    CollectionOrdering(
+                        trackSort,
+                        trackDescending,
+                        listOf(
+                            "" to "Ordem original",
+                            "title" to "Título",
+                            "artist" to "Artista",
+                            "album" to "Álbum",
+                            "release_date" to "Data de lançamento"
+                        ),
+                        {
+                            trackSort = it
+                        },
+                        {
+                            trackDescending =
+                                it
+                        }
+                    )
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     UiText(
                         "${visible.size} de ${tracks.size}",
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall
                     )
-                    TextButton(onClick = {
-                        filter = ""
-                        artistFilter = ""
-                        albumFilter = ""
-                        releaseFilter = ""
-                    }) { UiText("Limpar filtros") }
+                    if (filter.isNotBlank() || artistFilter.isNotBlank() ||
+                        albumFilter.isNotBlank() || releaseFilter.isNotBlank()
+                    ) {
+                        TextButton(onClick = {
+                            filter = ""
+                            artistFilter = ""
+                            albumFilter = ""
+                            releaseFilter = ""
+                        }) { UiText("Limpar filtros") }
+                    }
+                    if (collection.cleanString("coverage_summary").isNotBlank() ||
+                        collection.cleanString("note").isNotBlank() || referenceResult.isNotBlank()
+                    ) {
+                        TextButton(onClick = { showCollectionDetails = true }) { UiText("Ver detalhes") }
+                    }
                 }
             }
-            item { collectionActions() }
+            if (tracks.isNotEmpty()) item { collectionActions() }
             if (adding) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             items(visible, key = { row ->
                 requireNotNull(trackKeys[row])
@@ -793,7 +816,7 @@ import org.json.JSONObject
                             if (record.optString("source_url") in
                                 selected
                             ) "Selecionado" else "Não selecionado"
-                        ),
+                        ).padding(start = 8.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Checkbox(
@@ -871,6 +894,36 @@ import org.json.JSONObject
         }
         item { Spacer(Modifier.height(16.dp)) }
     }
+    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp)) {
+        NavigableList(
+            Modifier.weight(1f),
+            navigationId = "collection",
+            state = listState,
+            content = collectionContent
+        )
+        if (libraryTab == 0) {
+            TextButton(onClick = {
+                libraryTab = 1
+                import.launch(arrayOf("text/*", "application/octet-stream", "application/vnd.ms-excel"))
+            }, modifier = Modifier.fillMaxWidth()) {
+                OndaIcon("add", modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                UiText("Importar lista")
+            }
+        }
+    }
+    if (showCollectionDetails) AlertDialog(
+        onDismissRequest = { showCollectionDetails = false },
+        title = { Text(collection.optString("title")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(collection.cleanString("coverage_summary"), collection.cleanString("note"), referenceResult)
+                    .filter { it.isNotBlank() }
+                    .forEach { UiText(it) }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showCollectionDetails = false }) { UiText("Fechar") } }
+    )
     if (listOnly) Dialog(onDismissRequest = { listOnly = false }) {
         Surface(shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.85f).padding(LayoutSpacing.inset)) {
@@ -889,14 +942,73 @@ import org.json.JSONObject
     }
 }
 
+@Composable private fun CollectionArtwork(collection: JSONObject) {
+    Surface(
+        Modifier.size(80.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        val cover = collection.cleanString("cover_url")
+        if (cover.isNotBlank()) AsyncImage(
+            cover,
+            translateUi("Capa do álbum"),
+            Modifier.fillMaxSize(),
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+        )
+        else Box(contentAlignment = Alignment.Center) {
+            OndaIcon("album", modifier = Modifier.size(32.dp))
+        }
+    }
+}
+
 @Composable private fun CollectionOrdering(
     field: String,
     descending: Boolean,
     options: List<Pair<String, String>>,
     onField: (String) -> Unit,
-    onDirection: (Boolean) -> Unit
+    onDirection: (Boolean) -> Unit,
+    outlined: Boolean = false
 ) {
     var open by remember { mutableStateOf(false) }
+    if (outlined) {
+        var directionOpen by remember { mutableStateOf(false) }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            UiText("Ordenar por", style = MaterialTheme.typography.bodyMedium)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1.2f)) {
+                    OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)) {
+                        UiText(options.first { it.first == field }.second, Modifier.weight(1f), maxLines = 1)
+                        OndaIcon("chevron", modifier = Modifier.size(14.dp).rotate(90f))
+                    }
+                    DropdownMenu(open, { open = false }) {
+                        options.forEach { (key, label) ->
+                            DropdownMenuItem(text = { UiText(label) }, onClick = {
+                                onField(key)
+                                open = false
+                            })
+                        }
+                    }
+                }
+                Box(Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { directionOpen = true }, enabled = field.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                        UiText(if (descending) "Decrescente" else "Crescente", Modifier.weight(1f), maxLines = 1)
+                        OndaIcon("chevron", modifier = Modifier.size(14.dp).rotate(90f))
+                    }
+                    DropdownMenu(directionOpen, { directionOpen = false }) {
+                        listOf(false to "Crescente", true to "Decrescente").forEach { (value, label) ->
+                            DropdownMenuItem(text = { UiText(label) }, onClick = {
+                                onDirection(value)
+                                directionOpen = false
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
             TextButton(onClick = { open = true }) {

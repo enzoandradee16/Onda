@@ -11,6 +11,27 @@ from queue_persistence import QueuePersistence
 
 
 class QueuePersistenceTests(unittest.TestCase):
+    def test_unchanged_playback_checkpoint_skips_serialization(self):
+        from session_writer import SessionWriter
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'session.json'
+            writer = SessionWriter(target)
+            try:
+                with patch.object(writer, 'encode', wraps=writer.encode) as encode:
+                    rows = [{'id': 'track'}]
+                    first = {'jukebox': {'queue': rows, 'seconds': 2}}
+                    writer.submit(first).result(timeout=3)
+                    writer.submit(dict(first)).result(timeout=3)
+                    self.assertEqual(encode.call_count, 1)
+                    writer.submit(
+                        {'jukebox': {'queue': rows, 'seconds': 3}}
+                    ).result(timeout=3)
+                    self.assertEqual(encode.call_count, 2)
+                    self.assertIn('"seconds": 3', target.read_text(encoding='utf-8'))
+            finally:
+                writer.close()
+
     def test_snapshots_are_owned_and_newer_save_finishes_after_older_write(self):
         started = threading.Event()
         release = threading.Event()
@@ -107,6 +128,39 @@ class DesktopResponsivenessTests(unittest.TestCase):
     setUpClass = classmethod(Fixture.setUpClass.__func__)
     setUp = Fixture.setUp
     tearDown = Fixture.tearDown
+
+    def test_history_is_read_only_when_open_and_then_updates_live(self):
+        ws = self.ws
+        ws.image_history_by_source = {'old': ['image.png']}
+        with patch.object(ws.library, 'history', wraps=ws.library.history) as history:
+            ws.on_event('external', {'type': 'file', 'path': str(self.root / 'one.mp3')})
+            history.assert_not_called()
+            self.assertIsNone(ws.image_history_by_source)
+            ws.selectPage('history')
+            self.assertEqual(ws.historyModel.rowCount(), 1)
+            ws.on_event('external', {'type': 'file', 'path': str(self.root / 'two.mp3')})
+            self.assertEqual(ws.historyModel.rowCount(), 2)
+
+    def test_idle_tick_skips_queue_scan_and_restores_scheduled_pause(self):
+        class Rows(list):
+            def __iter__(self):
+                raise AssertionError('Idle tick scanned the download queue')
+
+        ws = self.ws
+        ws.settings['schedule_enabled'] = False
+        ws.jobs = Rows()
+        try:
+            ws.tick()
+        finally:
+            ws.jobs = []
+        ws.jobs.append(
+            dict(id='paused', url='https://example.com/song', mode='mp3',
+                 state='Pausado', _pause_reason='schedule')
+        )
+        ws.refresh_queue()
+        ws.tick()
+        self.assertEqual(ws.jobs[0]['state'], 'Na fila')
+        self.assertEqual(ws.queueModel.get(0)['state'], 'Na fila')
 
     def test_activity_fields_share_one_scan_and_do_not_read_hidden_logs(self):
         class Rows(list):

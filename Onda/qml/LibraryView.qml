@@ -13,6 +13,13 @@ ColumnLayout {
     readonly property bool tinyCards: cardSize === "Muito pequeno"
     readonly property bool smallCards: tinyCards || cardSize === "Pequeno"
     property bool collectionOptionsCollapsed: false
+    readonly property bool collectionPage: !catalog && !history && !spotifyBrowsing
+    readonly property string collectionTitleText: workspace.optionValue(workspace.optionsRevision, "playlistTitle") || ""
+    readonly property bool collectionOpen: collectionPage && (!!collectionTitleText || workspace.playlistModel.count > 0)
+    readonly property string collectionCoverageText: workspace.optionValue(workspace.optionsRevision, "collectionCoverage") || ""
+    readonly property string collectionReferenceText: workspace.optionValue(workspace.optionsRevision, "collectionReference") || ""
+    property bool trackFiltersOpen: false
+    property bool collectionDetailsOpen: false
     property string collectionQuery: ""
     property string creationQuery: ""
     property string collectionSort: ""
@@ -36,9 +43,7 @@ ColumnLayout {
     function collectionMatch(row) {
         var text = ((row.title || "") + " " + (row.owner || "")).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
         var date = String(row.created_at || row.creation_date || "");
-        var term = page.creationQuery.trim();
-        if (/^\d{2}\/\d{2}\/\d{4}$/.test(term))
-            term = term.split("/").reverse().join("-");
+        var term = page.creationQuery;
         if (term && date.indexOf(term) !== 0)
             return false;
         return page.collectionQuery.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim().split(/\s+/).every(function (term) {
@@ -46,38 +51,91 @@ ColumnLayout {
         });
     }
     spacing: Math.round(14 * bridge.spacing)
-    RowLayout {
-        visible: !page.catalog && !page.history && !page.spotifyBrowsing && workspace.playlistModel.count > 0
+    Card {
+        objectName: "collectionSummaryCard"
+        visible: page.collectionOpen
         Layout.fillWidth: true
-        Label {
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            text: page.collectionOptionsCollapsed ? (workspace.optionValue(workspace.optionsRevision, "playlistTitle") || bridge.translate("Coleção")) : ""
-            color: bridge.palette.text
-            elide: Text.ElideRight
-            font.weight: Font.DemiBold
-        }
-        CardSizeControl {
-            objectName: "collapsedCollectionCardSizeControl"
-            compact: page.width < 650
-            visible: page.collectionOptionsCollapsed
-            settingKey: page.cardSizeKey
-        }
-        PlaybackButton {
-            id: collectionToggle
-            objectName: "collectionOptionsToggle"
-            implicitWidth: Math.ceil(collectionToggleMetrics.advanceWidth) + 64
-            Layout.minimumWidth: implicitWidth
-            TextMetrics {
-                id: collectionToggleMetrics
-                text: collectionToggle.text
-                font.family: collectionToggle.font.family
-                font.pixelSize: Math.round(14 * bridge.fontScale)
+        implicitHeight: summary.implicitHeight + 20
+        RowLayout {
+            id: summary
+            anchors.fill: parent
+            anchors.margins: 10
+            spacing: 10
+            Card {
+                Layout.preferredWidth: 64
+                Layout.preferredHeight: 64
+                LineIcon {
+                    anchors.centerIn: parent
+                    width: 28
+                    height: 28
+                    glyph: "music"
+                    ink: bridge.palette.muted
+                }
+                RoundedArtwork {
+                    anchors.fill: parent
+                    visible: status === Image.Ready
+                    source: page.collectionOpen ? workspace.optionValue(workspace.optionsRevision, "collectionCover") || "" : ""
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    sourceSize.width: 128
+                    sourceSize.height: 128
+                }
             }
-            glyph: page.collectionOptionsCollapsed ? "down" : "up"
-            text: bridge.translate(page.collectionOptionsCollapsed ? "Expandir opções" : "Recolher opções")
-            Accessible.name: text
-            onClicked: page.collectionOptionsCollapsed = !page.collectionOptionsCollapsed
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 2
+                Label {
+                    Layout.fillWidth: true
+                    text: page.collectionTitleText || bridge.translate("Coleção")
+                    textFormat: Text.PlainText
+                    color: bridge.palette.text
+                    elide: Text.ElideRight
+                    font.weight: Font.DemiBold
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: !!text
+                    text: workspace.optionValue(workspace.optionsRevision, "collectionSubtitle") || ""
+                    textFormat: Text.PlainText
+                    color: bridge.palette.muted
+                    elide: Text.ElideRight
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: bridge.translate(workspace.optionValue(workspace.optionsRevision, "collectionKind") === "album" ? "Álbum" : "Playlist") + " · " + workspace.playlistModel.count + " " + bridge.translate("faixas")
+                    color: bridge.palette.muted
+                    elide: Text.ElideRight
+                }
+            }
+            CardSizeControl {
+                objectName: "collapsedCollectionCardSizeControl"
+                compact: page.width < 850 * bridge.fontScale
+                settingKey: page.cardSizeKey
+            }
+            PlaybackButton {
+                id: collectionToggle
+                objectName: "collectionOptionsToggle"
+                implicitWidth: Math.ceil(collectionToggleMetrics.advanceWidth) + 64
+                Layout.minimumWidth: implicitWidth
+                TextMetrics {
+                    id: collectionToggleMetrics
+                    text: collectionToggle.text
+                    font.family: collectionToggle.font.family
+                    font.pixelSize: Math.round(14 * bridge.fontScale)
+                }
+                glyph: page.collectionOptionsCollapsed ? "down" : "up"
+                text: bridge.translate(page.collectionOptionsCollapsed ? "Expandir opções" : "Recolher opções")
+                Accessible.name: text
+                onClicked: page.collectionOptionsCollapsed = !page.collectionOptionsCollapsed
+            }
+            PlaybackButton {
+                id: summaryActions
+                objectName: "collectionSummaryActions"
+                glyph: "more"
+                Accessible.name: bridge.translate("Mais ações")
+                onClicked: collectionActions.popup(summaryActions, Math.min(0, summaryActions.width - collectionActions.width), summaryActions.height + 6)
+            }
         }
     }
     ColumnLayout {
@@ -85,16 +143,16 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: page.spotifyBrowsing
         visible: page.catalog || page.history || page.spotifyBrowsing || !page.collectionOptionsCollapsed
-        spacing: page.spacing
+        spacing: page.catalog || page.history ? page.spacing : Math.round(8 * bridge.spacing)
         GridLayout {
             Layout.fillWidth: true
-            columns: page.width < 900 * bridge.fontScale ? 3 : 4
+            columns: page.catalog ? (page.width < 900 * bridge.fontScale ? 3 : 4) : 2
             columnSpacing: Math.round(10 * bridge.spacing)
             rowSpacing: 8
             OndaTextField {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                Layout.columnSpan: page.width < 900 * bridge.fontScale ? 3 : 1
+                Layout.columnSpan: page.catalog && page.width < 900 * bridge.fontScale ? 3 : 1
                 placeholderText: bridge.translate(page.history ? "Buscar no histórico" : page.catalog ? "Pesquise uma música ou cole um link" : "Link do álbum ou playlist")
                 text: page.history ? workspace.optionValue(workspace.optionsRevision, "historyQuery") : page.catalog ? workspace.optionValue(workspace.optionsRevision, "query") : workspace.optionValue(workspace.optionsRevision, "playlistUrl")
                 onTextEdited: workspace.setOption(page.history ? "historyQuery" : page.catalog ? "query" : "playlistUrl", text)
@@ -109,7 +167,7 @@ ColumnLayout {
                 onActivated: workspace.setOption("provider", currentText)
             }
             TaskButton {
-                Layout.fillWidth: page.width < 900 * bridge.fontScale
+                Layout.fillWidth: page.catalog && page.width < 900 * bridge.fontScale
                 objectName: "libraryLoadButton"
                 visible: !page.history
                 primary: true
@@ -160,17 +218,35 @@ ColumnLayout {
             visible: page.spotifyBrowsing
             Layout.fillWidth: true
             Layout.fillHeight: visible
-            OndaTextField {
+            GridLayout {
+                objectName: "spotifyCollectionFilters"
                 Layout.fillWidth: true
-                placeholderText: bridge.translate("Buscar por nome ou dono")
-                text: page.collectionQuery
-                onTextEdited: page.collectionQuery = text
-            }
-            OndaTextField {
-                Layout.fillWidth: true
-                placeholderText: bridge.translate("Data de criação") + " · " + bridge.translate("AAAA ou AAAA-MM-DD")
-                text: page.creationQuery
-                onTextEdited: page.creationQuery = text
+                columns: page.width >= 590 * bridge.fontScale ? 3 : 2
+                OndaTextField {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.columnSpan: parent.columns === 3 ? 1 : 2
+                    placeholderText: bridge.translate("Buscar por nome ou dono")
+                    text: page.collectionQuery
+                    onTextEdited: page.collectionQuery = text
+                }
+                CollectionDateField {
+                    id: creationDate
+                    objectName: "spotifyCollectionDateFilter"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    dateLabel: "Data de criação"
+                    value: page.creationQuery
+                    onDateEdited: date => page.creationQuery = date
+                }
+                ActionButton {
+                    text: bridge.translate("Limpar filtros")
+                    onClicked: {
+                        page.collectionQuery = "";
+                        page.creationQuery = "";
+                        creationDate.clear();
+                    }
+                }
             }
             Label {
                 visible: page.creationQuery !== ""
@@ -194,14 +270,6 @@ ColumnLayout {
                     enabled: page.collectionSort !== ""
                     model: ["Crescente", "Decrescente"]
                     onActivated: page.collectionDescending = currentIndex === 1
-                }
-            }
-            ActionButton {
-                Layout.alignment: Qt.AlignRight
-                text: bridge.translate("Limpar filtros")
-                onClicked: {
-                    page.collectionQuery = "";
-                    page.creationQuery = "";
                 }
             }
             OndaListView {
@@ -370,21 +438,24 @@ ColumnLayout {
         Flow {
             visible: !page.catalog && !page.spotifyBrowsing
             Layout.fillWidth: true
-            spacing: 10
+            spacing: 6
             ActionButton {
                 visible: !page.history
+                compact: true
                 text: bridge.translate("Importar lista")
                 onClicked: workspace.invoke("import_playlist", {})
             }
             ActionButton {
                 visible: !page.history
-                primary: true
+                compact: true
                 text: bridge.translate("Adicionar aos downloads")
                 enabled: workspace.collectionFilterModel.count > 0
                 onClicked: workspace.invoke("playlist_add", {})
             }
             ActionButton {
                 visible: !page.history
+                compact: true
+                primary: true
                 text: bridge.translate("Usar em reprodução")
                 enabled: workspace.collectionFilterModel.count > 0
                 onClicked: workspace.invoke("playlist_playback", {})
@@ -402,6 +473,8 @@ ColumnLayout {
             ActionButton {
                 id: collectionActionsButton
                 objectName: "openCollectionActions"
+                compact: !page.history
+                visible: page.history || !page.collectionOpen
                 text: bridge.translate(page.history ? "Exportar histórico" : "Mais ações")
                 onClicked: if (page.history)
                     workspace.invoke("export_history", {})
@@ -414,6 +487,12 @@ ColumnLayout {
                 OndaMenuItem {
                     text: bridge.translate("Exportar")
                     onTriggered: workspace.invoke(page.history ? "export_history" : "export_playlist", {})
+                }
+                OndaMenuItem {
+                    visible: page.collectionOpen
+                    text: bridge.translate("Conferir lista importada")
+                    enabled: workspace.playlistModel.count > 0 && workspace.activityValue(workspace.statusRevision, "busy").length === 0
+                    onTriggered: workspace.invoke("compare_imported_collection", {})
                 }
                 OndaMenuItem {
                     visible: !page.history
@@ -450,35 +529,8 @@ ColumnLayout {
                 }
             }
         }
-        Label {
-            visible: !page.catalog && !page.history && !page.spotifyBrowsing
-            text: workspace.optionValue(workspace.optionsRevision, "playlistTitle") || ""
-            color: bridge.palette.text
-            font.pixelSize: Math.round(20 * bridge.fontScale)
-        }
-        Label {
-            objectName: "collectionCoverage"
-            visible: !page.catalog && !page.history && !page.spotifyBrowsing && !!text
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            color: bridge.palette.text
-            text: bridge.translate(workspace.optionValue(workspace.optionsRevision, "collectionCoverage") || "")
-        }
-        ActionButton {
-            visible: !page.catalog && !page.history && !page.spotifyBrowsing && workspace.playlistModel.count > 0
-            text: bridge.translate("Conferir lista importada")
-            enabled: workspace.activityValue(workspace.statusRevision, "busy").length === 0
-            onClicked: workspace.invoke("compare_imported_collection", {})
-        }
-        Label {
-            visible: !page.catalog && !page.history && !page.spotifyBrowsing && !!text
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            color: bridge.palette.muted
-            text: bridge.translate(workspace.optionValue(workspace.optionsRevision, "collectionReference") || "")
-        }
         RowLayout {
-            visible: !page.catalog && !page.history && !page.spotifyBrowsing
+            visible: page.collectionPage
             Layout.fillWidth: true
             OndaTextField {
                 id: collectionTitle
@@ -488,6 +540,20 @@ ColumnLayout {
                 text: workspace.collectionFilterModel.filters.title
                 onTextEdited: collectionFilterTimer.restart()
             }
+            ActionButton {
+                objectName: "collectionFiltersToggle"
+                text: bridge.translate("Filtros")
+                checkable: true
+                checked: page.trackFiltersOpen
+                primary: checked
+                onClicked: page.trackFiltersOpen = checked
+            }
+        }
+        GridLayout {
+            objectName: "collectionTrackFilters"
+            visible: page.collectionPage && page.trackFiltersOpen
+            Layout.fillWidth: true
+            columns: page.width >= 660 * bridge.fontScale ? 4 : 2
             OndaTextField {
                 id: collectionArtist
                 objectName: "collectionArtistFilter"
@@ -504,32 +570,26 @@ ColumnLayout {
                 text: workspace.collectionFilterModel.filters.album
                 onTextEdited: collectionFilterTimer.restart()
             }
+            CollectionDateField {
+                id: collectionDate
+                objectName: "collectionDateFilter"
+                Layout.fillWidth: true
+                Layout.columnSpan: 1
+                dateLabel: workspace.optionValue(workspace.optionsRevision, "collectionKind") === "album" ? "Data de lançamento" : "Data de criação"
+                value: workspace.collectionFilterModel.filters.date
+                onDateEdited: collectionFilterTimer.restart()
+            }
             ActionButton {
                 text: bridge.translate("Limpar filtros")
                 onClicked: {
                     collectionFilterTimer.stop();
-                    workspace.collectionFilterModel.setFilters("", "", "");
+                    workspace.collectionFilterModel.setFilters("", "", "", "");
+                    collectionDate.clear();
                 }
             }
         }
         RowLayout {
-            visible: !page.catalog && !page.history && !page.spotifyBrowsing
-            Layout.fillWidth: true
-            Label {
-                text: bridge.translate(workspace.optionValue(workspace.optionsRevision, "collectionKind") === "album" ? "Data de lançamento" : "Data de criação")
-                color: bridge.palette.muted
-            }
-            OndaTextField {
-                id: collectionDate
-                objectName: "collectionDateFilter"
-                Layout.fillWidth: true
-                placeholderText: bridge.translate("AAAA ou AAAA-MM-DD")
-                text: workspace.collectionFilterModel.filters.date
-                onTextEdited: collectionFilterTimer.restart()
-            }
-        }
-        RowLayout {
-            visible: !page.catalog && !page.history && !page.spotifyBrowsing
+            visible: page.collectionPage && page.trackFiltersOpen
             Layout.fillWidth: true
             Label {
                 text: bridge.translate("Ordenar por")
@@ -548,20 +608,45 @@ ColumnLayout {
                 onActivated: workspace.collectionFilterModel.setOrdering(["", "title", "artist", "album", "release_date"][trackSort.currentIndex], currentIndex === 1)
             }
         }
+        RowLayout {
+            visible: page.collectionOpen
+            Layout.fillWidth: true
+            Label {
+                Layout.fillWidth: true
+                text: workspace.collectionFilterModel.count + " / " + workspace.playlistModel.count
+                color: bridge.palette.muted
+            }
+            ActionButton {
+                compact: true
+                visible: !!page.collectionCoverageText
+                text: bridge.translate(page.collectionDetailsOpen ? "Fechar" : "Ver detalhes")
+                onClicked: page.collectionDetailsOpen = !page.collectionDetailsOpen
+            }
+        }
+        Label {
+            objectName: "collectionCoverage"
+            visible: page.collectionOpen && page.collectionDetailsOpen && !!text
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: bridge.palette.muted
+            text: bridge.translate(page.collectionCoverageText)
+        }
+        Label {
+            visible: page.collectionOpen && !!text
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: bridge.palette.muted
+            text: bridge.translate(page.collectionReferenceText)
+        }
         Timer {
             id: collectionFilterTimer
             interval: 150
-            onTriggered: workspace.collectionFilterModel.setFilters(collectionTitle.text, collectionArtist.text, collectionAlbum.text, collectionDate.text)
-        }
-        Label {
-            visible: !page.catalog && !page.history && !page.spotifyBrowsing
-            text: workspace.collectionFilterModel.count + " / " + workspace.playlistModel.count
-            color: bridge.palette.muted
+            onTriggered: workspace.collectionFilterModel.setFilters(collectionTitle.text, collectionArtist.text, collectionAlbum.text, collectionDate.filterDate)
         }
     }
     CardSizeControl {
         objectName: "collectionCardSizeControl"
-        visible: !page.spotifyBrowsing && (!page.collectionOptionsCollapsed || page.catalog || page.history)
+        visible: !page.spotifyBrowsing && (page.catalog || page.history || !page.collectionOpen)
         Layout.alignment: Qt.AlignRight
         settingKey: page.cardSizeKey
     }
@@ -632,7 +717,7 @@ ColumnLayout {
             readonly property int actionIndex: page.catalog || page.history ? index : entry._source_row
             width: ListView.view.contentAreaWidth
             height: page.tinyCards ? Math.round(64 * bridge.fontScale) : Math.max(page.history ? (page.smallCards ? 76 : page.cardSize === "Médio" ? 104 : 132) : page.catalog ? (page.smallCards ? 120 : page.cardSize === "Médio" ? 148 : 168) : (page.smallCards ? 132 : page.cardSize === "Médio" ? 160 : 192), trackDetails.implicitHeight + 24)
-            color: rowCard.modifierSelected ? bridge.palette.selected : page.tinyCards ? "transparent" : bridge.palette.surface
+            color: rowCard.modifierSelected ? bridge.palette.selected : rowCard.surfaceColor
             border.width: page.tinyCards ? 0 : (bridge.palette.flat_black ? 0 : 1)
             readonly property string selectionModel: page.history ? "history" : page.catalog ? "catalog" : "playlists"
             readonly property bool modifierSelected: !!rowCard.entry && workspace.musicRowSelected(workspace.musicSelectionRevision, selectionModel, rowCard.actionIndex)

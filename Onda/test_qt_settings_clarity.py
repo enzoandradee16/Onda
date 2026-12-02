@@ -16,6 +16,39 @@ class SettingsClarityTests(unittest.TestCase):
     def tearDown(self):
         self.case.tearDown()
 
+    def test_only_open_category_loads_fields_and_color_changes_notify_once(self):
+        from PySide6.QtCore import QObject, QMetaObject
+        from PySide6.QtTest import QSignalSpy
+
+        root = self.case.window
+        self.workspace.showSettings()
+        popup = root.findChild(QObject, 'settingsPopup')
+
+        def contains(item, name):
+            return item.objectName() == name or any(
+                contains(child, name) for child in item.childItems()
+            )
+
+        content = popup.property('contentItem')
+        self.case.settle()
+        self.assertTrue(contains(content, 'settingField_language'))
+        self.assertFalse(contains(content, 'settingField_theme_mode'))
+        popup.setProperty('category', 'Aparência')
+        self.case.settle()
+        self.assertTrue(contains(content, 'settingField_theme_mode'))
+        self.assertFalse(contains(content, 'settingField_language'))
+
+        bridge = self.case.bridge
+        changes = QSignalSpy(bridge.paletteChanged)
+        bridge.setAppearance('Claro', '#417DCC', bridge.animations)
+        bridge.setAppearance('Claro', '#417DCC', bridge.animations)
+        bridge.setAppearance('Claro', '#417DCC', not bridge.animations)
+        self.assertEqual(changes.count(), 1)
+        self.assertEqual(root.property('color').name(), bridge.palette['bg'])
+        QMetaObject.invokeMethod(popup, 'close')
+        self.case.settle()
+        self.assertFalse(contains(content, 'settingField_theme_mode'))
+
     def test_pure_light_and_metadata_choices_are_independent(self):
         fields = {field['key']: field for field in self.workspace.settingsFields}
         self.assertIn('Claro puro', fields['theme_mode']['choices'])
@@ -39,14 +72,13 @@ class SettingsClarityTests(unittest.TestCase):
             self.assertTrue(fields[key]['hint'], key)
 
     def test_action_groups_fit_and_cache_has_one_location(self):
-        from PySide6.QtCore import QObject, QMetaObject
+        from PySide6.QtCore import QObject
 
         root = self.case.window
         root.setWidth(1100)
         root.setHeight(900)
+        self.workspace.settingsCategoryRequested.emit('Ferramentas')
         popup = root.findChild(QObject, 'settingsPopup')
-        QMetaObject.invokeMethod(popup, 'open')
-        popup.setProperty('category', 'Ferramentas')
         self.case.settle()
         group = root.findChild(QObject, 'settingsToolActions')
         actions = {
@@ -82,10 +114,10 @@ class SettingsClarityTests(unittest.TestCase):
         self.assertAlmostEqual(max(widths), min(widths), delta=1)
 
     def test_language_choice_shows_restart_only_for_unapplied_language(self):
-        from PySide6.QtCore import QObject, QMetaObject, Q_ARG
+        from PySide6.QtCore import QObject, QMetaObject, QPointF, Q_ARG
 
+        self.workspace.showSettings()
         popup = self.case.window.findChild(QObject, 'settingsPopup')
-        QMetaObject.invokeMethod(popup, 'open')
         self.case.settle()
 
         def find(item, name):
@@ -106,7 +138,8 @@ class SettingsClarityTests(unittest.TestCase):
         self.assertTrue(button.property('visible'))
         self.assertEqual(button.property('text'), 'Reiniciar ONDA')
         self.assertGreaterEqual(
-            button.property('y'), choice.property('y') + choice.property('height')
+            button.mapToItem(field, QPointF()).y(),
+            choice.mapToItem(field, QPointF(0, choice.height())).y(),
         )
         QMetaObject.invokeMethod(choice, 'activated', Q_ARG(int, 0))
         self.case.settle()

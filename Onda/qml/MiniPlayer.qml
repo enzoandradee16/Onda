@@ -26,7 +26,7 @@ ApplicationWindow {
     }
     id: mini
     objectName: "miniPlayer"
-    title: "ONDA · Mini player"
+    title: "ONDA · " + bridge.translate("Mini player")
     readonly property bool expanded: queueVisible || lyricsVisible
     readonly property bool scrolling: miniLyrics.moving || miniQueue.moving || scrollPause.running
     width: 560; height: expanded ? Math.max(360,Math.min(560,Screen.desktopAvailableHeight-32)) : 290
@@ -57,7 +57,9 @@ ApplicationWindow {
     readonly property bool motionEnabled: mini.visible&&mini.glassEnabled&&bridge.animations&&!mini.scrolling&&!expandAnimation.running
     property real musicPulse: motionEnabled&&playing ? Math.min(1,Math.sqrt(bridge.audioLevel)) : 0
     Behavior on musicPulse { NumberAnimation {duration:140;easing.type:Easing.OutQuad} }
-    property var frame: ({position:0,duration:0,jukebox:true})
+    readonly property real position: ready ? bridge.sourcePosition : 0
+    readonly property real duration: ready ? bridge.sourceDuration : 0
+    property var lyricFrame: ({})
     signal volumeMoved(real value)
     function openPlayer() { workspace.openMiniPlayer(mini) }
     function restoreMain() { workspace.restore();hide() }
@@ -76,7 +78,20 @@ ApplicationWindow {
     onClosing: function(close) {close.accepted=false;restoreMain()}
     Timer {id:scrollPause;interval:250}
     Timer {id:manualLyricsPause;interval:5000}
-    Timer { interval: 100; running: mini.visible; repeat: true; onTriggered: {var next=workspace.lyricsClock(true);if(next.revision!==mini.lyricRevision){mini.lyricLines=workspace.lyricsDocument();mini.lyricRevision=next.revision;}mini.frame=next} }
+    Timer {
+        interval: 100
+        running: mini.visible && mini.lyricsVisible
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: {
+            var next = workspace.lyricsClock(true)
+            if (next.revision !== mini.lyricRevision) {
+                mini.lyricLines = workspace.lyricsDocument()
+                mini.lyricRevision = next.revision
+            }
+            mini.lyricFrame = next
+        }
+    }
     background: Rectangle {
         radius: 20; border.width: 1; border.color: mini.darkGlass ? "#35ffffff" : bridge.palette.line
         color: bridge.palette.surface
@@ -125,15 +140,15 @@ ApplicationWindow {
         RowLayout {
             Layout.fillWidth: true
             Layout.preferredHeight:20;Layout.maximumHeight:20
-            Label {text: workspace.clock(miniTimeline.pressed?miniTimeline.previewPosition:mini.frame.position || 0);color: bridge.palette.muted}
+            Label {text: workspace.clock(miniTimeline.pressed ? miniTimeline.previewPosition : mini.position);color: bridge.palette.muted}
             MiniSlider {
                 id:miniTimeline;objectName:"miniTimeline";property real previewPosition:0;bufferedValue:bridge.sourceBufferedEnd
-                Layout.fillWidth:true;from:0;to:Math.max(1,mini.frame.duration || 0);enabled:mini.frame.duration>0
-                Binding {target:miniTimeline;property:"value";value:mini.frame.position || 0;when:!miniTimeline.pressed;restoreMode:Binding.RestoreNone}
+                Layout.fillWidth:true;from:0;to:Math.max(1,mini.duration);enabled:mini.duration>0
+                Binding {target:miniTimeline;property:"value";value:mini.position;when:!miniTimeline.pressed;restoreMode:Binding.RestoreNone}
                 onMoved:{previewPosition=value;if(!pressed)workspace.seekLyrics(value,true)}
                 onPressedChanged:{if(pressed)previewPosition=value;else workspace.seekLyrics(previewPosition,true)}
             }
-            Label {text: "−"+workspace.clock(Math.max(0,(mini.frame.duration || 0)-(miniTimeline.pressed?miniTimeline.previewPosition:mini.frame.position || 0)));color: bridge.palette.muted}
+            Label {text: "−"+workspace.clock(Math.max(0,mini.duration-(miniTimeline.pressed ? miniTimeline.previewPosition : mini.position)));color: bridge.palette.muted}
         }
         RowLayout {
             Layout.fillWidth: true; Layout.preferredHeight:42;Layout.maximumHeight:42;spacing: 8
@@ -161,14 +176,14 @@ ApplicationWindow {
             onMovementEnded:scrollPause.restart()
             WheelHandler {target:null;onWheel:function(event){mini.scrollList(miniLyrics,event)}}
             model: mini.lyricLines
-            property int activeLine: mini.frame.active === undefined ? -1 : mini.frame.active
+            property int activeLine: mini.lyricFrame.active === undefined ? -1 : mini.lyricFrame.active
             onActiveLineChanged: if(activeLine>=0&&!moving&&!manualLyricsPause.running)Qt.callLater(function(){if(!miniLyrics.moving&&!manualLyricsPause.running)miniLyrics.positionViewAtIndex(miniLyrics.activeLine,ListView.Center)})
 
             delegate: AnimatedLyric {
                 required property var modelData;required property int index
                 lineKey: String(index===miniLyrics.activeLine)
                 width: miniLyrics.contentAreaWidth;wrapMode: Text.Wrap;horizontalAlignment: Text.AlignHCenter
-                text: index===miniLyrics.activeLine ? mini.frame.text : modelData.text
+                text: index===miniLyrics.activeLine ? mini.lyricFrame.text : modelData.text
                 textFormat: index===miniLyrics.activeLine ? Text.RichText : Text.PlainText
                 color: index===miniLyrics.activeLine ? bridge.palette.accent : bridge.palette.muted
                 font.pixelSize: 20

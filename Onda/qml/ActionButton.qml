@@ -31,8 +31,9 @@ Button {
         border.width: control.activeFocus ? 2 : 1
         border.color: control.activeFocus ? (control.primary ? bridge.palette.accent_text : bridge.palette.accent) : control.primary ? "transparent" : bridge.palette.line
         Behavior on color {
+            enabled: control.visible && bridge.animations
             ColorAnimation {
-                duration: bridge.animations ? 120 : 0
+                duration: 120
             }
         }
     }

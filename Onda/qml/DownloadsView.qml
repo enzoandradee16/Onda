@@ -543,7 +543,7 @@ ColumnLayout {
             required property int index
             width: ListView.view.contentAreaWidth
             height: Math.max(page.tinyCards ? 64 : page.smallCards ? 88 : page.cardSize === "Médio" ? 128 : 176, queueDetails.implicitHeight + (page.tinyCards ? 16 : 24))
-            color: card.modifierSelected ? bridge.palette.selected : page.tinyCards ? "transparent" : bridge.palette.surface
+            color: card.modifierSelected ? bridge.palette.selected : card.surfaceColor
             border.width: page.tinyCards ? 0 : (bridge.palette.flat_black ? 0 : 1)
             readonly property string selectionModel: page.queuePage ? "queue" : "links"
             readonly property bool modifierSelected: !!card.entry && workspace.musicRowSelected(workspace.musicSelectionRevision, selectionModel, card.index)

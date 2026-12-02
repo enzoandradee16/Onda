@@ -34,6 +34,7 @@ class JukeboxBridge(QObject):
     positionChanged = Signal()
     graphChanged = Signal()
     appearanceChanged = Signal()
+    paletteChanged = Signal()
     albumAccentReady = Signal(str, str)
     equalizerChanged = Signal()
     _event = Signal(int, str, object)
@@ -42,6 +43,7 @@ class JukeboxBridge(QObject):
         super().__init__(parent)
         self._album_accent_source = ''
         self._album_accents = {}
+        self._palette_key = None
         self.albumAccentReady.connect(self._remember_album_accent, Qt.ConnectionType.QueuedConnection)
         self._state_revision = 0
         self._transport_revision = 0
@@ -52,6 +54,8 @@ class JukeboxBridge(QObject):
             self.preferences = self.store.load() or {}
         except (ValueError, OSError):
             self.preferences = {}
+        self._notified_palette = self.palette
+        self.appearanceChanged.connect(self.notify_palette_change)
         set_language(self.store.load_language())
         self.closed = False
         self.revision = 0
@@ -270,20 +274,16 @@ class JukeboxBridge(QObject):
 
     @Property('QVariantList', notify=queueChanged)
     def upcomingTracks(self):
-        rows = self.queuedTracks
+        history = set(self._queue_history) if self.queue_repeat != 'Todas' else set()
         result = []
-        for index, row in enumerate(rows):
-            if index < self.queue_index:
-                continue
-            if (
-                not row['current']
-                and row['id'] in self._queue_history
-                and self.queue_repeat != 'Todas'
-            ):
+        for index in range(max(0, self.queue_index), len(self.playlist)):
+            row = self.playlist[index]
+            current = index == self.queue_index
+            if not current and row['id'] in history:
                 continue
             label = (
                 'Tocando agora'
-                if row['current']
+                if current
                 else (
                     'Próximas na fila'
                     if row.get('manual')
@@ -293,6 +293,7 @@ class JukeboxBridge(QObject):
             result.append(
                 dict(
                     row,
+                    current=current,
                     queueIndex=index,
                     section=label if not result or result[-1]['group'] != label else '',
                     group=label,
@@ -401,16 +402,12 @@ class JukeboxBridge(QObject):
             if self._fade_initial
             else self.sleep.gain()
         )
-        target = self.normal_next_index()
-        if (
-            self._params[3]
-            and self.model
-            and (target is None or self.playlist[target]['id'] not in self._prepared)
-        ):
-            gain = min(
-                gain,
-                max(0.0, min(1.0, self.normal_remaining() / self.transitionSeconds)),
-            )
+        if self._params[3] and self.model:
+            remaining = self.normal_remaining() / self.transitionSeconds
+            if remaining < gain:
+                target = self.normal_next_index()
+                if target is None or self.playlist[target]['id'] not in self._prepared:
+                    gain = remaining
         return gain * volume
 
     def normal_remaining(self):
@@ -450,10 +447,10 @@ class JukeboxBridge(QObject):
             return
         if self._switch_pending is not None or self._autoplay_entry is not None:
             return
-        target = self.normal_next_index()
-        if target is None or self.normal_remaining() > self.transitionSeconds + 0.5:
+        if self.normal_remaining() > self.transitionSeconds + 0.5:
             return
-        if self.playlist[target]['id'] not in self._prepared:
+        target = self.normal_next_index()
+        if target is None or self.playlist[target]['id'] not in self._prepared:
             return
         if self.queue_repeat == 'Uma':
             self.playQueued(target)
@@ -513,36 +510,43 @@ class JukeboxBridge(QObject):
     def enqueueFiles(self, urls):
         added = []
         for value in urls:
+            if len(self.playlist) + len(added) >= 5000:
+                break
             url = QUrl(value)
-            if url.isLocalFile() and len(self.playlist) < 5000:
-                entry = {
-                    'id': uuid.uuid4().hex,
-                    'title': Path(url.toLocalFile()).stem,
-                    'source': url.toLocalFile(),
-                    'kind': 'file',
-                    'manual': True,
-                    'artist': '',
-                    'album': '',
-                    'cover': '',
-                    'duration': 0,
-                }
-                if self.queue_index >= 0:
-                    insertion = self.queue_index + 1
-                    while insertion < len(self.playlist) and self.playlist[
-                        insertion
-                    ].get('manual'):
-                        insertion += 1
-                    self.playlist.insert(insertion, entry)
-                else:
-                    self.playlist.append(entry)
-                added.append(dict(entry))
+            if url.isLocalFile():
+                source = url.toLocalFile()
+                added.append(
+                    {
+                        'id': uuid.uuid4().hex,
+                        'title': Path(source).stem,
+                        'source': source,
+                        'kind': 'file',
+                        'manual': True,
+                        'artist': '',
+                        'album': '',
+                        'cover': '',
+                        'duration': 0,
+                    }
+                )
+        if added:
+            self.insert_manual_entries(added)
+        identities = [row['id'] for row in added]
         self.queueChanged.emit()
         self.changed.emit()
         for entry in self.playlist:
             entry.setdefault('analysis', 'pending')
         if added:
             self.prepare_next_queued()
-            self.tracksAdded.emit([row['id'] for row in added])
+            self.tracksAdded.emit(identities)
+
+    def insert_manual_entries(self, entries):
+        if self.queue_index < 0:
+            self.playlist.extend(entries)
+            return
+        insertion = self.queue_index + 1
+        while insertion < len(self.playlist) and self.playlist[insertion].get('manual'):
+            insertion += 1
+        self.playlist[insertion:insertion] = entries
 
     def prepare_local(self, source, config, cancel, progress):
         model = prepare(source, config.get('ffmpeg', ''), cancel.is_set, progress)
@@ -831,6 +835,8 @@ class JukeboxBridge(QObject):
     def enqueueRecords(self, records, *, play_now=False, from_search=False):
         accepted = records[: max(0, 5000 - len(self.playlist))]
         added = []
+        adjacent = []
+        tail = []
         for record in accepted:
             entry = {
                 'id': uuid.uuid4().hex,
@@ -842,18 +848,18 @@ class JukeboxBridge(QObject):
                 'collection': record.get('_queue_collection', ''),
             }
             self.queue_info(entry, record)
-            if play_now:
-                self.playlist.insert(self.queue_index + 1, entry)
-            elif entry['manual'] and self.queue_index >= 0:
-                insertion = self.queue_index + 1
-                while insertion < len(self.playlist) and self.playlist[insertion].get(
-                    'manual'
-                ):
-                    insertion += 1
-                self.playlist.insert(insertion, entry)
+            if play_now or (entry['manual'] and self.queue_index >= 0):
+                adjacent.append(entry)
             else:
-                self.playlist.append(entry)
+                tail.append(entry)
             added.append(entry['id'])
+        if adjacent:
+            if play_now:
+                insertion = self.queue_index + 1
+                self.playlist[insertion:insertion] = reversed(adjacent)
+            else:
+                self.insert_manual_entries(adjacent)
+        self.playlist.extend(tail)
         if accepted:
             if play_now:
                 self._search_playback_entry = added[0] if from_search else None
@@ -1495,18 +1501,33 @@ class JukeboxBridge(QObject):
             self._album_accent_source = source
             self.appearanceChanged.emit()
 
-    @Property('QVariantMap', notify=appearanceChanged)
-    def palette(self):
-        from appearance import palette
+    def notify_palette_change(self):
+        colors = self.palette
+        if colors != self._notified_palette:
+            self._notified_palette = colors
+            self.paletteChanged.emit()
 
-        return palette(
-            self.preferences.get('theme_mode', 'Preto puro'),
-            self.preferences.get('theme_accent', 'Verde-Água'),
+    @Property('QVariantMap', notify=paletteChanged)
+    def palette(self):
+        from appearance import palette, system_mode
+
+        mode = self.theme
+        album_accent = (
+            self._album_accents.get(self._album_accent_source, '')
+            if self.preferences.get('album_player_background', True)
+            else ''
+        )
+        key = (
+            system_mode() if mode == 'Seguir o sistema' else mode,
+            self.accent,
             self.preferences.get('pure_black_separators', False),
             self.preferences.get('pure_light_borders', True),
-            album_accent=self._album_accents.get(self._album_accent_source, '')
-            if self.preferences.get('album_player_background', True) else '',
+            album_accent,
         )
+        if key != self._palette_key:
+            self._palette_colors = palette(*key[:-1], album_accent=album_accent)
+            self._palette_key = key
+        return self._palette_colors
 
     @Property(bool, notify=appearanceChanged)
     def animations(self):
@@ -1665,6 +1686,8 @@ class JukeboxBridge(QObject):
             or accent == 'Cor personalizada'
             or (accent not in self.accents and not normalize_color(accent))
         ):
+            return
+        if (theme, accent, animations) == (self.theme, self.accent, self.animations):
             return
         self.persist(
             {'theme_mode': theme, 'theme_accent': accent, 'qt_animations': animations}

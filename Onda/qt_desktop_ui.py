@@ -87,18 +87,31 @@ def create_application(*, complete=True):
     engine.rootContext().setContextProperty('workspace', workspace)
     engine.rootContext().setContextProperty('remoteControl', workspace.remote_control)
 
-    def refresh_icon():
-        from window_icons import draw_icon
-        from PySide6.QtGui import QFont
-        from interface_fonts import qt_font_family, DEFAULT_FONT
+    last_font = None
+    last_icon_colors = None
 
-        font = QFont(
-            qt_font_family(bridge.preferences.get('interface_font', DEFAULT_FONT))
-        )
-        if font.family() == 'Inter':
-            font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
-        app.setFont(font)
-        picture = draw_icon('onda', 64, bridge.palette)
+    def refresh_font():
+        nonlocal last_font
+        from PySide6.QtGui import QFont
+
+        family = bridge.interfaceFamily
+        if family != last_font:
+            last_font = family
+            font = QFont(family)
+            if last_font == 'Inter':
+                font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+            app.setFont(font)
+
+    def refresh_icon():
+        nonlocal last_icon_colors
+        from window_icons import draw_icon
+
+        colors = bridge.palette
+        icon_colors = (colors['accent'], colors['bg'])
+        if icon_colors == last_icon_colors:
+            return
+        last_icon_colors = icon_colors
+        picture = draw_icon('onda', 64, colors)
         qimage = QImage(
             picture.tobytes('raw', 'RGBA'), 64, 64, QImage.Format.Format_RGBA8888
         ).copy()
@@ -109,8 +122,14 @@ def create_application(*, complete=True):
         if workspace.tray:
             workspace.tray.setIcon(icon)
 
+    refresh_font()
     refresh_icon()
-    bridge.appearanceChanged.connect(refresh_icon)
+    bridge.appearanceChanged.connect(refresh_font)
+    icon_timer = QTimer(engine)
+    icon_timer.setSingleShot(True)
+    icon_timer.setInterval(150)
+    icon_timer.timeout.connect(refresh_icon)
+    bridge.paletteChanged.connect(icon_timer.start)
     warnings = []
     engine.warnings.connect(
         lambda rows: warnings.extend(row.toString() for row in rows)
@@ -225,10 +244,15 @@ if __name__ == '__main__':
         log.write_text(traceback.format_exc(), encoding='utf-8')
         if os.name == 'nt':
             import ctypes
+            from i18n import tr
+            from preferences import PreferenceStore
 
             ctypes.windll.user32.MessageBoxW(
                 None,
-                'Não foi possível abrir o ONDA. Detalhes: ' + str(log),
+                tr(
+                    'Não foi possível abrir o ONDA. Detalhes: {path}',
+                    PreferenceStore().load_language(),
+                ).format(path=log),
                 'ONDA',
                 0x10,
             )

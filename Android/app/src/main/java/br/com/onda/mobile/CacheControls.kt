@@ -223,9 +223,7 @@ internal fun CacheControls(vm: OndaViewModel) {
             scope.launch { readSize() }
         }) { UiText("Atualizar tamanho", textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
         OutlinedButton(
-            modifier = Modifier.weight(
-                1f
-            ),
+            modifier = settingsSearchModifier("Limpar cache", Modifier.weight(1f)),
             enabled = !busy && !cleaning && !reading && active.isBlank(),
             onClick = {
                 confirm =

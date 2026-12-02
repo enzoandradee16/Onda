@@ -6,6 +6,7 @@ ColumnLayout {
     id: root
     property string value: bridge.accent
     readonly property bool custom: /^#[0-9a-fA-F]{6}$/.test(value)
+    property var picker: null
     signal selected(string color)
     ChoiceBox {
         Layout.fillWidth: true
@@ -17,13 +18,19 @@ ColumnLayout {
     ActionButton {
         objectName: "customAccentButton"
         text: bridge.translate("Cor personalizada")
-        onClicked: picker.open()
+        onClicked: {
+            if (!root.picker)
+                root.picker = pickerComponent.createObject(root)
+            root.picker.open()
+        }
     }
-    CustomAccentPopup {
-        id: picker
-        initialColor: root.custom ? root.value : bridge.accentHex
-        onSelected: function (color) {
-            root.selected(color);
+    Component {
+        id: pickerComponent
+        CustomAccentPopup {
+            initialColor: root.custom ? root.value : bridge.accentHex
+            onSelected: function (color) {
+                root.selected(color);
+            }
         }
     }
 }

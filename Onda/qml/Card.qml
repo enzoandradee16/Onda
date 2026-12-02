@@ -4,9 +4,11 @@ import QtQuick.Window
 Rectangle {
     id: card
     property bool tintPopup: false
+    readonly property color surfaceColor: tintPopup ? bridge.palette.surface : card.Window.window?.cardSurface ?? bridge.palette.surface
 
     Repeater {
-        model: card.tintPopup && card.visible && card.Window.window ? card.Window.window.popupTintLayers || [] : []
+        model: card.tintPopup && card.visible && card.Window.window?.hasPopupTint
+            ? card.Window.window.popupTintLayers : []
         delegate: Canvas {
             required property var modelData
             readonly property url artworkSource: modelData.source
@@ -38,13 +40,14 @@ Rectangle {
             }
         }
     }
-    color: bridge.palette.surface
+    color: surfaceColor
     radius: 12
     border.color: bridge.palette.line
     border.width: bridge.palette.flat_black ? 0 : 1
     Behavior on color {
+        enabled: card.visible && bridge.animations
         ColorAnimation {
-            duration: bridge.animations ? 180 : 0
+            duration: 180
         }
     }
 }

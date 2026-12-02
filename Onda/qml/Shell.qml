@@ -16,6 +16,12 @@ Pane {
     readonly property var remainingTasks: workspace.activityValue(workspace.statusRevision,"busy").filter(function(name) { return app.inlineTasks.indexOf(name)<0 && workspace.activityValue(workspace.statusRevision,"background").indexOf(name)<0 })
     readonly property list<Item> popupTintLayers: [firstLayer, secondLayer]
     readonly property real controlTintLevel: Math.min(1, firstLayer.opacity + secondLayer.opacity)
+    readonly property color cardSurface: {
+        const background = workspace.preferences.theme_background
+        if (bridge.palette.mode === "Alto contraste")
+            return bridge.palette.surface
+        return Qt.tint(bridge.palette.surface, Qt.alpha(background || bridge.palette.accent, background ? .21 : .12))
+    }
     component TransportButton: PlaybackButton { secondaryTintStrength: .72 }
     padding: 0
     background: Rectangle {
@@ -110,6 +116,7 @@ Pane {
         Behavior on opacity { NumberAnimation { duration: bridge.animations ? 220 : 0; easing.type: Easing.OutCubic } }
         Sidebar {
             id: sidebar
+            narrowWindow: app.width < 1000
             albumTinted: albumBackground.tinted
             color: albumTinted ? "transparent" : bridge.palette.bg
             resizing: resizeMouse.pressed
@@ -122,7 +129,7 @@ Pane {
                 onPressed: function(mouse) { initialX=mapToGlobal(mouse.x,mouse.y).x;initialWidth=sidebar.width;draftWidth=initialWidth }
                 onReleased: workspace.setSetting("sidebar_width",draftWidth)
                 onCanceled: workspace.setSetting("sidebar_width",draftWidth)
-                onPositionChanged: function(mouse) { if(pressed) { var requested=initialWidth+mapToGlobal(mouse.x,mouse.y).x-initialX;sidebar.collapsed=requested<160;if(!sidebar.collapsed){draftWidth=Math.max(160,Math.min(420,requested));} } }
+                onPositionChanged: function(mouse) { if(pressed) { var requested=initialWidth+mapToGlobal(mouse.x,mouse.y).x-initialX;sidebar.setCollapsed(requested<160);if(!sidebar.collapsed){draftWidth=Math.max(160,Math.min(420,requested));} } }
             }
         }
         ColumnLayout {
@@ -371,8 +378,17 @@ Pane {
             ActionButton { Layout.alignment: Qt.AlignRight; primary: true; text: bridge.translate("Pronto"); onClicked: appearance.close() }
         }
     }
-    SettingsPopup { id: settings }
-    ShortcutsPopup { id: shortcuts }
+    property var settingsPopup: null
+    Component { id: settingsComponent; SettingsPopup {} }
+    function openSettings(category) {
+        if (!settingsPopup)
+            settingsPopup = settingsComponent.createObject(app)
+        if (category)
+            settingsPopup.category = category
+        settingsPopup.open()
+    }
+    property var shortcutsPopup: null
+    Component { id: shortcutsComponent; ShortcutsPopup {} }
     DecisionPopup {}
     MetadataChangesPopup {}
     ComparisonPopup {}
@@ -390,9 +406,13 @@ Pane {
         }
     }
     Connections { target: workspace
-        function onSettingsRequested() { settings.open() }
-        function onSettingsCategoryRequested(category) { settings.category=category;settings.open() }
-        function onShortcutsRequested() { shortcuts.open() }
+        function onSettingsRequested() { app.openSettings("") }
+        function onSettingsCategoryRequested(category) { app.openSettings(category) }
+        function onShortcutsRequested() {
+            if (!app.shortcutsPopup)
+                app.shortcutsPopup = shortcutsComponent.createObject(app)
+            app.shortcutsPopup.open()
+        }
         function onMessage(title,text) { messagePopup.heading=title;messagePopup.body=text;messagePopup.open() }
     }
     Popup {

@@ -13,7 +13,7 @@ ColumnLayout {
     readonly property bool timeField: field.key === "schedule_start" || field.key === "schedule_stop"
     readonly property bool transitionDuration: field.key === "jukebox_transition_seconds"
     readonly property var choiceValues: field.values || field.choices || []
-    readonly property var current: settings ? workspace.preferences[field.key] : workspace.optionValue(workspace.optionsRevision, field.key)
+    property var current: settings ? workspace.preferences[field.key] : workspace.optionValue(workspace.optionsRevision, field.key)
     function save(value) {
         if (settings)
             workspace.setSetting(field.key, value);
@@ -64,171 +64,211 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
     }
-    OndaSwitch {
-        visible: root.field.kind === "bool"
-        text: bridge.translate(root.field.label)
-        checked: root.current === true
-        onToggled: root.save(checked)
+    Loader {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
+        sourceComponent: {
+            if (root.field.kind === "bool")
+                return toggleEditor;
+            if (root.transitionDuration)
+                return transitionEditor;
+            if (root.field.key === "theme_accent")
+                return accentEditor;
+            if (root.field.key === "theme_background")
+                return backgroundEditor;
+            if (root.field.kind === "select")
+                return choiceEditor;
+            return root.timeField ? timeEditor : textEditor;
+        }
     }
-    RowLayout {
-        visible: root.transitionDuration
-        Layout.fillWidth: true
-        OndaSlider {
-            id: transitionSlider
+    Loader {
+        active: root.settings && root.field.key === "language"
+        visible: active && workspace.languageRestartRequired
+        sourceComponent: restartButton
+    }
+    Component {
+        id: toggleEditor
+        OndaSwitch {
+            text: bridge.translate(root.field.label)
+            checked: root.current === true
+            onToggled: root.save(checked)
             Layout.fillWidth: true
-            from: 1
-            to: 10
-            stepSize: 1
-            snapMode: Slider.SnapAlways
-            value: Number(root.current || 2)
-            onMoved: root.save(Math.round(value))
-            Accessible.name: bridge.translate(root.field.label)
-        }
-        Label {
-            text: Math.round(transitionSlider.value) + " s"
-            color: bridge.palette.text
+            Layout.minimumWidth: 0
         }
     }
-    ChoiceBox {
-        objectName: root.field.key === "language" ? "settingsLanguageChoice" : ""
-        visible: root.field.kind === "select" && !root.transitionDuration && root.field.key !== "theme_accent"
-        Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        model: root.field.choices || []
-        currentIndex: Math.max(0, root.choiceValues.indexOf(root.current))
-        displayText: bridge.translate(currentText).replace(" (320 kbps)", "")
-        onActivated: root.save(root.choiceValues[index])
-    }
-    ActionButton {
-        objectName: "restartAfterLanguageChange"
-        visible: root.settings && root.field.key === "language" && workspace.languageRestartRequired
-        text: bridge.translate("Reiniciar ONDA")
-        primary: true
-        enabled: workspace.activityValue(workspace.statusRevision, "active") === 0 && workspace.activityValue(workspace.statusRevision, "busy").length === 0 && !bridge.stateValue(bridge.stateRevision, "busy")
-        onClicked: workspace.invoke("restart_language", {})
-    }
-    Loader {
-        active: root.field.key === "theme_accent"
-        visible: active
-        Layout.fillWidth: true
-        sourceComponent: Component {
-            ColumnLayout {
-                AccentSelector {
-                    Layout.fillWidth: true
-                    enabled: !workspace.preferences.album_player_background
-                    value: String(root.current || "Verde-Água")
-                    onSelected: function (color) { root.save(color) }
-                }
-                Label {
-                    visible: workspace.preferences.album_player_background
-                    text: bridge.translate("O destaque acompanha a cor do álbum.")
-                    color: root.secondaryText
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                }
+    Component {
+        id: transitionEditor
+        RowLayout {
+            Layout.fillWidth: true
+            OndaSlider {
+                id: transitionSlider
+                Layout.fillWidth: true
+                from: 1
+                to: 10
+                stepSize: 1
+                snapMode: Slider.SnapAlways
+                value: Number(root.current || 2)
+                onMoved: root.save(Math.round(value))
+                Accessible.name: bridge.translate(root.field.label)
+            }
+            Label {
+                text: Math.round(transitionSlider.value) + " s"
+                color: bridge.palette.text
             }
         }
     }
-    Loader {
-        active: root.field.key === "theme_background"
-        visible: active
-        Layout.fillWidth: true
-        sourceComponent: RowLayout {
+    Component {
+        id: choiceEditor
+        ChoiceBox {
+            objectName: root.field.key === "language" ? "settingsLanguageChoice" : ""
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            model: root.field.choices || []
+            currentIndex: Math.max(0, root.choiceValues.indexOf(root.current))
+            displayText: bridge.translate(currentText).replace(" (320 kbps)", "")
+            onActivated: root.save(root.choiceValues[index])
+        }
+    }
+    Component {
+        id: restartButton
+        ActionButton {
+            objectName: "restartAfterLanguageChange"
+            text: bridge.translate("Reiniciar ONDA")
+            primary: true
+            enabled: workspace.activityValue(workspace.statusRevision, "active") === 0 && workspace.activityValue(workspace.statusRevision, "busy").length === 0 && !bridge.stateValue(bridge.stateRevision, "busy")
+            onClicked: workspace.invoke("restart_language", {})
+        }
+    }
+    Component {
+        id: accentEditor
+        ColumnLayout {
+            AccentSelector {
+                Layout.fillWidth: true
+                enabled: !workspace.preferences.album_player_background
+                value: String(root.current || "Verde-Água")
+                onSelected: function (color) { root.save(color) }
+            }
+            Label {
+                visible: workspace.preferences.album_player_background
+                text: bridge.translate("O destaque acompanha a cor do álbum.")
+                color: root.secondaryText
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+    Component {
+        id: backgroundEditor
+        RowLayout {
+            id: backgroundRow
+            property var picker: null
+            spacing: Math.round(8 * bridge.spacing)
             ActionButton {
+                Layout.fillWidth: false
                 text: bridge.translate("Escolher cor") + (root.current ? " · " + root.current : "")
-                onClicked: backgroundPicker.open()
+                onClicked: {
+                    if (!backgroundRow.picker)
+                        backgroundRow.picker = backgroundPicker.createObject(backgroundRow)
+                    backgroundRow.picker.open()
+                }
             }
             ActionButton {
+                Layout.fillWidth: false
                 visible: !!root.current
                 text: bridge.translate("Restaurar padrão")
                 onClicked: root.save("")
             }
-            CustomAccentPopup {
+            Item { Layout.fillWidth: true }
+            Component {
                 id: backgroundPicker
-                titleText: "Cor de fundo"
-                themePreview: false
-                initialColor: String(root.current || bridge.palette.bg)
-                onSelected: function (color) { root.save(color) }
+                CustomAccentPopup {
+                    titleText: "Cor de fundo"
+                    themePreview: false
+                    initialColor: String(root.current || bridge.palette.bg)
+                    onSelected: function (color) { root.save(color) }
+                }
             }
         }
     }
-    OndaTextField {
-        id: scheduleTime
-        visible: root.timeField
-        Layout.fillWidth: true
-        inputMask: "99:99"
-        inputMethodHints: Qt.ImhTime
-        validator: RegularExpressionValidator {
-            regularExpression: /([01][0-9]|2[0-3]):[0-5][0-9]/
-        }
-        text: root.timeField ? String(root.current || (root.field.key === "schedule_start" ? "22:00" : "07:00")) : ""
-        Accessible.name: bridge.translate(root.field.label)
-        function restoreTime() {
-            text = String(root.current || (root.field.key === "schedule_start" ? "22:00" : "07:00"));
-        }
-        onTextEdited: {
-            if (acceptableInput)
-                root.save(text);
-            else {
-                var position = cursorPosition;
-                restoreTime();
-                cursorPosition = position;
-            }
-        }
-        onEditingFinished: {
-            if (acceptableInput)
-                root.save(text);
-            else
-                restoreTime();
-        }
-        Keys.onPressed: function (event) {
-            if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace || (event.key === Qt.Key_X && (event.modifiers & Qt.ControlModifier))) {
-                event.accepted = true;
-                return;
-            }
-            if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
-                var hour = cursorPosition < 3;
-                var parts = text.split(":");
-                var index = hour ? 0 : 1;
-                var limit = hour ? 24 : 60;
-                parts[index] = String((Number(parts[index]) + (event.key === Qt.Key_Up ? 1 : -1) + limit) % limit).padStart(2, "0");
-                text = parts.join(":");
-                root.save(text);
-                select(hour ? 0 : 3, hour ? 2 : 5);
-                event.accepted = true;
-            }
-        }
-    }
-    RowLayout {
-        visible: root.field.kind !== "bool" && root.field.kind !== "select" && !root.timeField
-        Layout.fillWidth: true
-        spacing: Math.round(8 * bridge.spacing)
+    Component {
+        id: timeEditor
         OndaTextField {
-            objectName: "settingInput_" + root.field.key
+            id: scheduleTime
             Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            text: root.current === undefined ? "" : String(root.current)
+            inputMask: "99:99"
+            inputMethodHints: Qt.ImhTime
+            validator: RegularExpressionValidator {
+                regularExpression: /([01][0-9]|2[0-3]):[0-5][0-9]/
+            }
+            text: root.timeField ? String(root.current || (root.field.key === "schedule_start" ? "22:00" : "07:00")) : ""
             Accessible.name: bridge.translate(root.field.label)
-            echoMode: root.field.key === "spotify_client_secret" ? TextInput.Password : TextInput.Normal
-            onEditingFinished: root.save(text)
-            selectByMouse: true
-            color: bridge.palette.text
-            background: Rectangle {
-                radius: 14
-                color: bridge.palette.input
-                border.color: parent.activeFocus ? bridge.palette.accent : bridge.palette.line
+            function restoreTime() {
+                text = String(root.current || (root.field.key === "schedule_start" ? "22:00" : "07:00"));
+            }
+            onTextEdited: {
+                if (acceptableInput)
+                    root.save(text);
+                else {
+                    var position = cursorPosition;
+                    restoreTime();
+                    cursorPosition = position;
+                }
+            }
+            onEditingFinished: {
+                if (acceptableInput)
+                    root.save(text);
+                else
+                    restoreTime();
+            }
+            Keys.onPressed: function (event) {
+                if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace || (event.key === Qt.Key_X && (event.modifiers & Qt.ControlModifier))) {
+                    event.accepted = true;
+                    return;
+                }
+                if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+                    var hour = cursorPosition < 3;
+                    var parts = text.split(":");
+                    var index = hour ? 0 : 1;
+                    var limit = hour ? 24 : 60;
+                    parts[index] = String((Number(parts[index]) + (event.key === Qt.Key_Up ? 1 : -1) + limit) % limit).padStart(2, "0");
+                    text = parts.join(":");
+                    root.save(text);
+                    select(hour ? 0 : 3, hour ? 2 : 5);
+                    event.accepted = true;
+                }
             }
         }
-        ActionButton {
-            objectName: root.field.key === "folder" ? "changeDownloadDestination" : ""
-            visible: root.settings && root.field.key === "folder"
-            primary: true
-            text: bridge.translate("Alterar destino")
-            onClicked: workspace.invoke("pick", {
-                kind: "folder"
-            })
+    }
+    Component {
+        id: textEditor
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Math.round(8 * bridge.spacing)
+            OndaTextField {
+                objectName: "settingInput_" + root.field.key
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: root.current === undefined ? "" : String(root.current)
+                Accessible.name: bridge.translate(root.field.label)
+                echoMode: root.field.key === "spotify_client_secret" ? TextInput.Password : TextInput.Normal
+                onEditingFinished: root.save(text)
+                selectByMouse: true
+                color: bridge.palette.text
+                background: Rectangle {
+                    radius: 14
+                    color: bridge.palette.input
+                    border.color: parent.activeFocus ? bridge.palette.accent : bridge.palette.line
+                }
+            }
+            ActionButton {
+                objectName: root.field.key === "folder" ? "changeDownloadDestination" : ""
+                visible: root.settings && root.field.key === "folder"
+                primary: true
+                text: bridge.translate("Alterar destino")
+                onClicked: workspace.invoke("pick", {
+                    kind: "folder"
+                })
+            }
         }
     }
     Label {

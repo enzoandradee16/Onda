@@ -125,6 +125,22 @@ import androidx.compose.ui.graphics.drawscope.rotate
                 }
             }
 
+            "collection-filters" -> {
+                line(3f, 7f, 11f, 7f)
+                line(17f, 7f, 21f, 7f)
+                line(3f, 17f, 7f, 17f)
+                line(13f, 17f, 21f, 17f)
+                drawCircle(tint, 3f * u, Offset(14f * u, 7f * v), style = Stroke(stroke))
+                drawCircle(tint, 3f * u, Offset(10f * u, 17f * v), style = Stroke(stroke))
+            }
+
+            "collection-calendar" -> {
+                path(3f to 5f, 21f to 5f, 21f to 21f, 3f to 21f, close = true)
+                line(3f, 10f, 21f, 10f)
+                line(8f, 3f, 8f, 7f)
+                line(16f, 3f, 16f, 7f)
+            }
+
             "link" -> {
                 path(10f to 14f, 14f to 10f);
                 path(8f to 15f, 6f to 17f, 3f to 17f, 2f to 15f, 2f to 12f, 7f to 7f, 10f to 7f, 12f to 9f);

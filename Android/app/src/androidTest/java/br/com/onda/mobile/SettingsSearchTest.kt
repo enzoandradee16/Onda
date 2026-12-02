@@ -37,7 +37,9 @@ class SettingsSearchTest {
             compose.setContent { MaterialTheme { SettingsWindow(vm, initialCategory = "Geral") {} } }
             compose.onNodeWithTag("settings-search").performTextInput("limpar cache")
             compose.onNodeWithTag("settings-result-Desempenho-Limpar cache").performClick()
-            compose.onNodeWithText("Limpar cache").assertIsDisplayed()
+            compose.waitUntil(timeoutMillis = 5000) {
+                compose.onNodeWithText("Limpar arquivos dispensáveis").isDisplayed()
+            }
             compose.onNodeWithTag("settings-search").performTextInput("Tamanho máximo")
             compose.onNodeWithTag("settings-result-Imagens-Tamanho máximo").performClick()
             compose.onNodeWithText("Tamanho máximo").assertIsDisplayed()

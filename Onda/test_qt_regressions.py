@@ -372,6 +372,7 @@ class ReviewRegressionTests(unittest.TestCase):
         b = self.add('scheduled')
         self.ws.queue_action('pause', a['id'])
         b.update(state='Pausado', _pause_reason='schedule')
+        self.ws.refresh_queue()
         with patch('advanced_options.schedule_allowed', return_value=True):
             self.ws.tick()
         self.assertEqual(a['state'], 'Pausado')

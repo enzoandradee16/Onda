@@ -16,7 +16,6 @@ Card {
     function original(i){return rows[i].queueIndex}
     function move(i,target){bridge.moveQueued(original(i),original(target)-original(i))}
     objectName:"unifiedQueuePanel"
-    color:bridge.palette.surface
     border.width:bridge.palette.flat_black?0:1
     implicitHeight:405
     Connections {

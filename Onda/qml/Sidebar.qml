@@ -10,10 +10,18 @@ Rectangle {
     readonly property color secondaryInk: albumTinted ? bridge.palette.text : bridge.palette.muted
     readonly property color activeInk: albumTinted ? bridge.palette.text : bridge.palette.accent
     property bool collapsed: false
+    property bool narrowWindow: false
+    property bool expandedWhileNarrow: false
+    readonly property bool compact: collapsed || (narrowWindow && !expandedWhileNarrow)
+    onNarrowWindowChanged: if (!narrowWindow) expandedWhileNarrow = false
+    function setCollapsed(value) {
+        collapsed = value
+        expandedWhileNarrow = narrowWindow && !value
+    }
     property bool resizing: false
     property real resizeWidth: 220
     clip: true
-    property real panelWidth: collapsed ? 76 : (resizing ? resizeWidth : (workspace.preferences.sidebar_width || 220))
+    property real panelWidth: compact ? 76 : (resizing ? resizeWidth : (workspace.preferences.sidebar_width || 220))
     Layout.preferredWidth: panelWidth
     Layout.fillHeight: true
     color: bridge.palette.bg
@@ -24,15 +32,15 @@ Rectangle {
         RowLayout {
             objectName: "sidebarBrand"
             Layout.alignment: Qt.AlignHCenter; Layout.preferredHeight: 62; spacing: 8
-            BrandMark { ink: side.activeInk; Layout.preferredWidth: side.collapsed ? 48 : Math.min(76,side.width*0.28); Layout.preferredHeight: side.collapsed ? 38 : 50 }
-            Text { text: "ONDA"; color: side.activeInk; font.family: "Century Gothic"; font.pixelSize: Math.min(34,Math.max(22,(side.width-72)*0.23)); font.weight: Font.Bold; font.letterSpacing: -1; opacity: side.collapsed ? 0 : 1; visible: opacity > 0; Behavior on opacity { NumberAnimation { duration: bridge.animations ? 120 : 0 } } }
+            BrandMark { ink: side.activeInk; Layout.preferredWidth: side.compact ? 48 : Math.min(76,side.width*0.28); Layout.preferredHeight: side.compact ? 38 : 50 }
+            Text { text: "ONDA"; color: side.activeInk; font.family: "Century Gothic"; font.pixelSize: Math.min(34,Math.max(22,(side.width-72)*0.23)); font.weight: Font.Bold; font.letterSpacing: -1; visible: !side.compact }
         }
         PlaybackButton {
             objectName: "sidebarToggle"
-            Layout.preferredWidth: 48; Layout.alignment: Qt.AlignLeft; implicitHeight: 32; glyph: side.collapsed ? "menu" : "back"
+            Layout.preferredWidth: 48; Layout.alignment: side.compact ? Qt.AlignHCenter : Qt.AlignLeft; implicitHeight: 32; glyph: side.compact ? "menu" : "back"
             background: Rectangle { radius: 6; color: parent.hovered ? bridge.palette.hover : "transparent" }
-            onClicked: side.collapsed = !side.collapsed
-            Accessible.name: bridge.translate(side.collapsed ? "Expandir menu" : "Recolher menu")
+            onClicked: side.setCollapsed(!side.compact)
+            Accessible.name: bridge.translate(side.compact ? "Expandir menu" : "Recolher menu")
             ToolTip.visible: hovered; ToolTip.text: Accessible.name
         }
         OndaScrollView {
@@ -47,28 +55,36 @@ Rectangle {
                     id: nav
                     required property var modelData
                     readonly property bool active: modelData.key === workspace.currentPage || (modelData.key === "effects" && workspace.currentPage === "jukebox")
-                    visible: !modelData.key || workspace.hiddenTabs.indexOf(modelData.key) < 0
-                    width: parent.width; height: !visible ? 0 : modelData.group ? (modelData.canMoveUp ? 48 : 30) : Math.max(43,navLabel.implicitHeight+16); radius: 8
+                    visible: modelData.group ? !side.compact || !!modelData.canMoveUp
+                        : !!modelData.key && workspace.hiddenTabs.indexOf(modelData.key) < 0
+                    width: parent.width
+                    height: !visible ? 0 : modelData.group ? (side.compact ? 14 : modelData.canMoveUp ? 48 : 30)
+                        : Math.max(43, side.compact ? navIcon.height + 16 : navLabel.implicitHeight + 16)
+                    radius: 8
                     clip: true; color: nav.active ? Qt.alpha(bridge.palette.selected, 1 - .36 * (side.Window.window?.controlTintLevel ?? 0)) : "transparent"
                     Rectangle { visible: nav.active; width: 3; height: 24; radius: 2; color: bridge.palette.accent; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter }
                     Rectangle { visible: !!nav.modelData.group && !!nav.modelData.canMoveUp; width: parent.width-20; height: 1; anchors.top: parent.top; anchors.topMargin: 8; anchors.horizontalCenter: parent.horizontalCenter; color: bridge.palette.line }
                     Text {
-                        visible: !!nav.modelData.group && !side.collapsed; text: bridge.translate(nav.modelData.group || "")
+                        visible: !!nav.modelData.group && !side.compact; text: bridge.translate(nav.modelData.group || "")
                         anchors.left: parent.left; anchors.leftMargin: 10; anchors.verticalCenter: parent.verticalCenter
                         color: side.secondaryInk; font.pixelSize: Math.round(10*bridge.fontScale); font.weight: Font.Medium; font.letterSpacing: 1
                     }
                     Row {
-                        visible: !nav.modelData.group; anchors.left: parent.left; anchors.leftMargin: side.collapsed ? 15 : 8; width: parent.width-(side.collapsed ? 30 : 16); height: parent.height; spacing: Math.round(8*bridge.spacing)
-                        LineIcon { glyph: nav.modelData.key || ""; width: Math.round(20*bridge.fontScale); height: width; anchors.verticalCenter: parent.verticalCenter; ink: nav.active ? side.activeInk : side.secondaryInk }
-                        Text { id: navLabel; text: bridge.translate(nav.modelData.name || ""); width: Math.max(0,parent.width-28*bridge.fontScale); wrapMode: Text.Wrap; visible: !side.collapsed; font.pixelSize: Math.round(13*bridge.fontScale); font.weight: nav.active ? Font.Bold : Font.DemiBold; anchors.verticalCenter: parent.verticalCenter; color: nav.active ? side.activeInk : side.secondaryInk }
+                        visible: !!nav.modelData.key
+                        x: side.compact ? (parent.width - navIcon.width) / 2 : 8
+                        width: side.compact ? navIcon.width : Math.max(0, parent.width - 16)
+                        height: parent.height
+                        spacing: Math.round(8*bridge.spacing)
+                        LineIcon { id: navIcon; objectName: "sidebarIcon_" + nav.modelData.key; glyph: nav.modelData.key || ""; width: Math.round(20*bridge.fontScale); height: width; anchors.verticalCenter: parent.verticalCenter; ink: nav.active ? side.activeInk : side.secondaryInk }
+                        Text { id: navLabel; objectName: "sidebarLabel_" + nav.modelData.key; text: side.compact ? "" : bridge.translate(nav.modelData.name || ""); width: Math.max(0,parent.width-28*bridge.fontScale); wrapMode: Text.Wrap; visible: !side.compact; font.pixelSize: Math.round(13*bridge.fontScale); font.weight: nav.active ? Font.Bold : Font.DemiBold; anchors.verticalCenter: parent.verticalCenter; color: nav.active ? side.activeInk : side.secondaryInk }
                     }
                     MouseArea { id: navMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: nav.modelData.key ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: if (nav.modelData.key) workspace.selectNavigationPage(nav.modelData.key) }
-                    ToolTip.visible: navMouse.containsMouse && side.collapsed && !nav.modelData.group
+                    ToolTip.visible: navMouse.containsMouse && side.compact && !!nav.modelData.key
                     ToolTip.text: bridge.translate(nav.modelData.name || "")
                 }
             }
         }
         }
-        PlaybackButton { Layout.fillWidth: true; glyph: "settings"; Accessible.name: bridge.translate("Configurações"); text: side.collapsed ? "" : bridge.translate("Configurações"); onClicked: side.settingsRequested() }
+        PlaybackButton { Layout.fillWidth: true; glyph: "settings"; Accessible.name: bridge.translate("Configurações"); text: side.compact ? "" : bridge.translate("Configurações"); ToolTip.visible: hovered && side.compact; ToolTip.text: Accessible.name; onClicked: side.settingsRequested() }
     }
 }

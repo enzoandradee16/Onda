@@ -177,27 +177,6 @@ import kotlinx.coroutines.flow.first
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         val context = androidx.compose.ui.platform.LocalContext.current
-        OutlinedButton(onClick = {
-            val clipboard = context.getSystemService(
-                android.content.Context.CLIPBOARD_SERVICE
-            ) as android.content.ClipboardManager
-            val item = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
-            val uri = item?.uri
-            if (uri != null && context.contentResolver.getType(uri)?.startsWith("image/") == true) {
-                clearRemote()
-                clearPreview()
-                source = ""
-                vm.importLocal(uri, "image") {
-                    source = it.absolutePath
-                    link = ""
-                }
-            } else item?.coerceToText(context)?.toString()?.let {
-                link = it
-                source = ""
-                clearPreview()
-                clearRemote()
-            }
-        }) { UiText("Colar imagem ou link") }
         ToolHeading("Imagens") {
             Box {
                 IconButton(onClick = {
@@ -232,7 +211,6 @@ import kotlinx.coroutines.flow.first
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
                 OutlinedTextField(
                     link, { value ->
                         link = value
@@ -245,7 +223,20 @@ import kotlinx.coroutines.flow.first
                     leadingIcon = { OndaIcon("link", modifier = Modifier.size(20.dp)) },
                     trailingIcon = {
                         IconButton(onClick = {
-                            clipboard.getText()?.text?.let {
+                            val clipboard = context.getSystemService(
+                                android.content.Context.CLIPBOARD_SERVICE
+                            ) as android.content.ClipboardManager
+                            val item = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                            val uri = item?.uri
+                            if (uri != null && context.contentResolver.getType(uri)?.startsWith("image/") == true) {
+                                clearRemote()
+                                clearPreview()
+                                source = ""
+                                vm.importLocal(uri, "image") {
+                                    source = it.absolutePath
+                                    link = ""
+                                }
+                            } else item?.coerceToText(context)?.toString()?.let {
                                 link = it
                                 source = ""
                                 clearPreview()
