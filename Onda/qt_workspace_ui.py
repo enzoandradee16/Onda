@@ -2094,7 +2094,7 @@ class DesktopWorkspace(QObject):
                 self.setSetting('image_background_image', path)
                 self.setSetting('image_background', 'image')
         elif action == 'pick':
-            self.pick(p['kind'])
+            self.pick(p['kind'], include_subfolders=p.get('includeSubfolders', False))
         elif action == 'convert':
             self.convert()
         elif action == 'detect_silence':
@@ -4281,7 +4281,7 @@ class DesktopWorkspace(QObject):
         if not notification or self.settings.get('notifications_enabled', True):
             self.message.emit(tr('ONDA'), text)
 
-    def pick(self, kind):
+    def pick(self, kind, *, include_subfolders=False):
         from PySide6.QtWidgets import QFileDialog
 
         if kind in ('folder', 'ffmpeg'):
@@ -4294,7 +4294,7 @@ class DesktopWorkspace(QObject):
         if kind == 'metadata_batch_folder':
             path = QFileDialog.getExistingDirectory(None, tr('Abrir pasta'), '')
             if path:
-                self.load_metadata_batch(directory=path)
+                self.load_metadata_batch(directory=path, include_subfolders=include_subfolders)
             return
         multiple = kind in ('converter', 'metadata', 'metadata_batch', 'effects_queue')
         filters = {
@@ -4573,7 +4573,7 @@ class DesktopWorkspace(QObject):
         self.options['originalCover'] = cover
         self.optionsChanged.emit()
 
-    def load_metadata_batch(self, paths=(), directory=''):
+    def load_metadata_batch(self, paths=(), directory='', *, include_subfolders=False):
         def loaded(rows):
             if directory:
                 self.options.update(metadataBatchDirectory=directory, metadataBatchMatches={})
@@ -4588,7 +4588,10 @@ class DesktopWorkspace(QObject):
             merged.update((row['source'], row) for row in rows)
             self.setOption('metadataBatchRows', list(merged.values()))
 
-        self.run_task('metadata_batch_read', dict(batch_paths=list(paths), batch_directory=directory), loaded)
+        self.run_task('metadata_batch_read', dict(
+            batch_paths=list(paths), batch_directory=directory,
+            batch_include_subfolders=include_subfolders,
+        ), loaded)
 
     @Slot(result=float)
     def metadataBatchPosition(self):

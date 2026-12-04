@@ -1076,6 +1076,30 @@ class NativeDesktopTests(unittest.TestCase):
         self.assertFalse(read_audio(str(self.root / 'three.wav')).get('album'))
         self.assertEqual(self.ws.options['metadataSources'], [])
 
+    def test_metadata_batch_folder_subfolders_are_optional(self):
+        import wave
+
+        nested = self.root / 'album' / 'disc'
+        nested.mkdir(parents=True)
+        for path in (self.root / 'one.wav', nested.parent / 'two.wav', nested / 'three.WAV'):
+            with wave.open(str(path), 'wb') as audio:
+                audio.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+                audio.writeframes(bytes(1600))
+        (nested / 'notes.txt').touch()
+
+        with patch('PySide6.QtWidgets.QFileDialog.getExistingDirectory', return_value=str(self.root)):
+            params = {'kind': 'metadata_batch_folder'}
+            self.ws.invoke('pick', params)
+            self.task_done('metadata_batch_read')
+            self.assertEqual([row['filename'] for row in self.ws.options['metadataBatchRows']], ['one.wav'])
+
+            self.ws.invoke('pick', dict(params, includeSubfolders=True))
+            self.task_done('metadata_batch_read')
+            self.assertEqual(
+                [row['filename'] for row in self.ws.options['metadataBatchRows']],
+                ['one.wav', 'two.wav', 'three.WAV'],
+            )
+
     def test_metadata_batch_renames_plays_and_pastes_tags(self):
         from audio_library import read_audio, write_audio
 

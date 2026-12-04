@@ -128,7 +128,13 @@ ColumnLayout {
     onFocusedPathChanged: workspace.invoke("metadata_batch_artwork", { source: focusedPath })
     onVisibleRowsChanged: rangeBasePaths = null
     onPlayingPathChanged: playbackPosition = 0
-    onVisibleChanged: if (!visible && playingPath) workspace.invoke("metadata_batch_stop", {})
+    onVisibleChanged: {
+        if (!visible) {
+            filesFullscreen.close();
+            if (playingPath)
+                workspace.invoke("metadata_batch_stop", {});
+        }
+    }
     onRowsChanged: {
         const rename = workspace.optionValue(workspace.optionsRevision, "metadataBatchRename") || ({});
         if (rename.source) {
@@ -150,6 +156,8 @@ ColumnLayout {
         textFormat: Text.PlainText
         elide: Text.ElideRight
         color: bridge.palette.text
+        font.family: bridge.interfaceFamily
+        font.pixelSize: Math.round(14 * bridge.fontScale)
     }
 
     MetadataBatchCoverMenu {
@@ -259,8 +267,75 @@ ColumnLayout {
         OndaMenuItem { text: bridge.translate("Remover da lista"); onTriggered: batch.fileAction("remove", fileMenu.row) }
     }
 
-    Flow {
+    Popup {
+        id: filesFullscreen
+        objectName: "metadataBatchFilesFullscreen"
+        parent: Overlay.overlay
+        width: parent ? parent.width : 0
+        height: parent ? parent.height : 0
+        padding: 0
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        background: Card { tintPopup: true }
+        onOpened: fileList.forceActiveFocus()
+        onClosed: if (batch.visible) fullscreenButton.forceActiveFocus()
+        ColumnLayout {
+            id: fullscreenLayout
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 8
+
+            Item {
+                id: fullscreenToolbar
+                Layout.fillWidth: true
+                implicitHeight: toolbar.implicitHeight
+            }
+            SplitView {
+                id: fullscreenSplit
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                handle: Rectangle {
+                    objectName: "metadataBatchEditorDivider"
+                    implicitWidth: 8
+                    color: SplitHandle.pressed || SplitHandle.hovered ? bridge.palette.accent : bridge.palette.line
+                    HoverHandler { cursorShape: Qt.SplitHCursor }
+                }
+                OndaScrollView {
+                    id: editorScroll
+                    objectName: "metadataBatchFullscreenEditor"
+                    SplitView.minimumWidth: Math.min(fullscreenSplit.width * .45, 300 * bridge.fontScale)
+                    SplitView.preferredWidth: Math.min(fullscreenSplit.width * .36, 360 * bridge.fontScale)
+                    SplitView.maximumWidth: fullscreenSplit.width * .60
+                    contentWidth: availableWidth
+                    contentHeight: fullscreenEditor.implicitHeight
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    Card {
+                        id: fullscreenEditor
+                        width: editorScroll.availableWidth
+                        height: implicitHeight
+                        implicitHeight: tagEditor.implicitHeight + 24
+                    }
+                }
+                Card {
+                    id: fullscreenFiles
+                    SplitView.fillWidth: true
+                }
+            }
+        }
+    }
+
+    Item {
+        id: embeddedToolbar
         Layout.fillWidth: true
+        implicitHeight: toolbar.implicitHeight
+        visible: !filesFullscreen.visible
+    }
+
+    Flow {
+        id: toolbar
+        parent: filesFullscreen.visible ? fullscreenToolbar : embeddedToolbar
+        width: parent.width
         spacing: 8
         ActionButton {
             text: bridge.translate("Adicionar arquivos")
@@ -270,7 +345,14 @@ ColumnLayout {
         ActionButton {
             text: bridge.translate("Abrir pasta")
             enabled: !batch.reading && !batch.saving
-            onClicked: workspace.invoke("pick", { kind: "metadata_batch_folder" })
+            onClicked: workspace.invoke("pick", { kind: "metadata_batch_folder", includeSubfolders: includeSubfolders.checked })
+        }
+        OndaSwitch {
+            id: includeSubfolders
+            objectName: "metadataBatchIncludeSubfolders"
+            text: bridge.translate("Incluir subpastas")
+            checked: true
+            enabled: !batch.reading && !batch.saving
         }
         TaskButton {
             objectName: "metadataBatchSave"
@@ -286,6 +368,7 @@ ColumnLayout {
     }
 
     GridLayout {
+        visible: !filesFullscreen.visible
         Layout.fillWidth: true
         columns: batch.split ? 2 : 1
         columnSpacing: 14
@@ -303,8 +386,9 @@ ColumnLayout {
             implicitHeight: tagEditor.implicitHeight + 32
             ColumnLayout {
                 id: tagEditor
+                parent: filesFullscreen.visible ? fullscreenEditor : tagCard
                 anchors.fill: parent
-                anchors.margins: 16
+                anchors.margins: filesFullscreen.visible ? 12 : 16
                 spacing: 12
                 Label {
                     text: bridge.translate("Editar metadados")
@@ -450,27 +534,72 @@ ColumnLayout {
             implicitHeight: filesPanel.implicitHeight + 24
             ColumnLayout {
                 id: filesPanel
+                parent: filesFullscreen.visible ? fullscreenFiles : filesCard
                 anchors.fill: parent
                 anchors.margins: 12
-                spacing: 8
-                Cell { text: batch.folder; visible: !!text }
-                OndaTextField {
-                    id: filter
-                    objectName: "metadataBatchFilter"
+                spacing: 6
+                GridLayout {
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    placeholderText: bridge.translate("Filtrar arquivos")
+                    columns: width >= 470 * bridge.fontScale ? 2 : 1
+                    columnSpacing: 6
+                    rowSpacing: 4
+                    RowLayout {
+                        Layout.fillWidth: true
+                        OndaTextField {
+                            id: filter
+                            objectName: "metadataBatchFilter"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            implicitHeight: Math.max(34, Math.round(34 * bridge.fontScale))
+                            topPadding: 4
+                            bottomPadding: 4
+                            placeholderText: bridge.translate("Filtrar arquivos")
+                        }
+                        ActionButton {
+                            id: fullscreenButton
+                            objectName: "metadataBatchFullscreenButton"
+                            compact: true
+                            text: bridge.translate(filesFullscreen.visible ? "Sair da tela cheia" : "Tela cheia")
+                            onClicked: filesFullscreen.visible ? filesFullscreen.close() : filesFullscreen.open()
+                        }
+                    }
+                    RowLayout {
+                        objectName: "metadataBatchSelectionControls"
+                        visible: batch.rows.length > 0
+                        spacing: 4
+                        ActionButton {
+                            compact: true
+                            enabled: !batch.saving && batch.visibleRows.some(row => !row.error)
+                            text: bridge.translate("Selecionar visíveis")
+                            onClicked: batch.selectVisible()
+                        }
+                        PlaybackButton {
+                            compact: true
+                            implicitWidth: implicitHeight
+                            glyph: "close"
+                            enabled: batch.selectedRows.length > 0 && !batch.saving
+                            Accessible.name: bridge.translate("Limpar seleção")
+                            onClicked: batch.clearSelection()
+                        }
+                    }
                 }
                 RowLayout {
+                    id: playbackBar
+                    objectName: "metadataBatchPlaybackBar"
                     Layout.fillWidth: true
+                    spacing: 4
                     visible: !!batch.playbackRow && !batch.playbackRow.error
                     PlaybackButton {
+                        compact: true
+                        implicitWidth: implicitHeight
                         glyph: "previous"
                         enabled: batch.playbackIndex > 0
                         Accessible.name: bridge.translate("Anterior")
                         onClicked: batch.playAdjacent(-1)
                     }
                     PlaybackButton {
+                        compact: true
+                        implicitWidth: implicitHeight
                         objectName: "metadataBatchPlay"
                         glyph: batch.playingPath ? "stop" : "play"
                         enabled: (batch.playbackRow?.record.duration || 0) > 0
@@ -478,51 +607,34 @@ ColumnLayout {
                         onClicked: batch.fileAction("play", batch.playbackRow)
                     }
                     PlaybackButton {
+                        compact: true
+                        implicitWidth: implicitHeight
                         glyph: "next"
                         enabled: batch.playbackIndex >= 0 && batch.playbackIndex + 1 < batch.playableRows.length
                         Accessible.name: bridge.translate("Próxima")
                         onClicked: batch.playAdjacent(1)
                     }
-                    ColumnLayout {
+                    Cell {
+                        Layout.fillWidth: false
+                        Layout.preferredWidth: Math.min(implicitWidth, playbackBar.width * .27)
+                        text: batch.playbackRow?.filename || ""
+                    }
+                    Slider {
+                        id: playbackSlider
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        spacing: 0
-                        Cell {
-                            Layout.fillHeight: true
-                            text: batch.playbackRow?.filename || ""
-                        }
-                        Slider {
-                            id: playbackSlider
-                            Layout.fillWidth: true
-                            enabled: !!batch.playingPath
-                            Accessible.name: bridge.translate("Posição da reprodução")
-                            from: 0
-                            to: batch.playbackRow?.record.duration || 1
-                            value: batch.playbackPosition
-                            onPressedChanged: if (!pressed && batch.playingPath)
-                                workspace.invoke("metadata_batch_play", { source: batch.playingPath, start: value })
-                        }
+                        enabled: !!batch.playingPath
+                        Accessible.name: bridge.translate("Posição da reprodução")
+                        from: 0
+                        to: batch.playbackRow?.record.duration || 1
+                        value: batch.playbackPosition
+                        onPressedChanged: if (!pressed && batch.playingPath)
+                            workspace.invoke("metadata_batch_play", { source: batch.playingPath, start: value })
                     }
                     Label {
                         text: workspace.positionText(String(Math.floor(batch.playbackPosition))) + " / " +
                               workspace.positionText(String(Math.floor(batch.playbackRow?.record.duration || 0)))
                         color: bridge.palette.muted
-                    }
-                }
-                RowLayout {
-                    visible: batch.rows.length > 0
-                    Layout.fillWidth: true
-                    ActionButton {
-                        compact: true
-                        enabled: !batch.saving && batch.visibleRows.some(row => !row.error)
-                        text: bridge.translate("Selecionar visíveis")
-                        onClicked: batch.selectVisible()
-                    }
-                    PlaybackButton {
-                        glyph: "close"
-                        enabled: batch.selectedRows.length > 0 && !batch.saving
-                        Accessible.name: bridge.translate("Limpar seleção")
-                        onClicked: batch.clearSelection()
                     }
                 }
                 OndaListView {
@@ -531,7 +643,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.preferredHeight: 390
-                    spacing: 6
+                    spacing: filesFullscreen.visible ? 1 : 6
                     model: batch.visibleRows
                     Keys.onShortcutOverride: event => {
                         if (!batch.saving && !batch.reading && (event.matches(StandardKey.SelectAll) ||
@@ -542,7 +654,10 @@ ColumnLayout {
                     function handleKey(event) {
                         if (batch.saving || batch.reading) return;
                         if (event.matches(StandardKey.SelectAll)) batch.selectVisible();
-                        else if (event.key === Qt.Key_Escape) batch.clearSelection();
+                        else if (event.key === Qt.Key_Escape) {
+                            if (filesFullscreen.visible) filesFullscreen.close();
+                            else batch.clearSelection();
+                        }
                         else if ([Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End].includes(event.key)) {
                             if (!batch.visibleRows.length) return;
                             const index = batch.visibleRows.findIndex(row => row.source === batch.focusedPath);
@@ -588,7 +703,8 @@ ColumnLayout {
                         objectName: "metadataBatchFileRow"
                         readonly property bool checkedRow: batch.selectedPaths.includes(modelData.source)
                         width: fileList.contentAreaWidth
-                        height: Math.max(44, Math.round(42 * bridge.fontScale))
+                        height: filesFullscreen.visible ? Math.max(30, Math.round(30 * bridge.fontScale))
+                                                        : Math.max(44, Math.round(42 * bridge.fontScale))
                         topPadding: 0
                         bottomPadding: 0
                         leftPadding: 10
@@ -641,6 +757,7 @@ ColumnLayout {
                         contentItem: RowLayout {
                             spacing: 8
                             CheckBox {
+                                id: fileCheck
                                 Layout.minimumWidth: 34
                                 Layout.maximumWidth: 34
                                 padding: 0
@@ -648,6 +765,22 @@ ColumnLayout {
                                 enabled: !modelData.error
                                 Accessible.name: modelData.filename
                                 onToggled: batch.selectRow(modelData, checked)
+                                indicator: Rectangle {
+                                    implicitWidth: 20
+                                    implicitHeight: 20
+                                    anchors.centerIn: parent
+                                    radius: 4
+                                    color: fileCheck.checked ? bridge.palette.accent : bridge.palette.input
+                                    border.color: fileCheck.checked || fileCheck.activeFocus ? bridge.palette.accent : bridge.palette.muted
+                                    opacity: fileCheck.enabled ? 1 : .5
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "✓"
+                                        visible: fileCheck.checked
+                                        color: bridge.palette.accent_text
+                                        font.pixelSize: 14
+                                    }
+                                }
                             }
                             Cell { text: modelData.filename; font.bold: fileRow.checkedRow; Layout.preferredWidth: 150 }
                             Cell { text: modelData.error || batch.matches[modelData.source]?.changes.title || modelData.record.title || "" }
@@ -663,9 +796,21 @@ ColumnLayout {
                                                    batch.rows.length ? "Nenhum arquivo encontrado" : "Escolha um arquivo de áudio.")
                     }
                 }
-                Label {
-                    text: bridge.translate("{count} arquivos selecionados").replace("{count}", batch.selectedRows.length)
-                    color: bridge.palette.muted
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        text: bridge.translate("{count} arquivos selecionados").replace("{count}", batch.selectedRows.length)
+                        color: bridge.palette.muted
+                    }
+                    Cell {
+                        text: batch.folder
+                        visible: !!text
+                        horizontalAlignment: Text.AlignRight
+                        color: bridge.palette.muted
+                        HoverHandler { id: folderHover }
+                        ToolTip.visible: folderHover.hovered && truncated
+                        ToolTip.text: text
+                    }
                 }
             }
         }

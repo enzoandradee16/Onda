@@ -1,5 +1,7 @@
 """Headless operations reused by Qt. No widgets or GUI event loops."""
 
+from itertools import chain
+from os import walk
 from pathlib import Path
 import json, shutil, subprocess, tempfile
 
@@ -388,7 +390,21 @@ def perform(action, config, cancel, emit):
 
         paths = [Path(source) for source in config.get('batch_paths', [])]
         if directory := config.get('batch_directory'):
-            paths += sorted(Path(directory).iterdir(), key=lambda path: path.name.casefold())
+            root = Path(directory)
+            if config.get('batch_include_subfolders'):
+                def folder_paths():
+                    for base, dirs, files in walk(root):
+                        if cancel.is_set():
+                            return
+                        dirs[:] = sorted(
+                            (name for name in dirs if not Path(base, name).is_junction()),
+                            key=str.casefold,
+                        )
+                        yield from (Path(base, name) for name in sorted(files, key=str.casefold))
+
+                paths = chain(paths, folder_paths())
+            else:
+                paths += sorted(root.iterdir(), key=lambda path: path.name.casefold())
         rows = {}
         for path in paths:
             if cancel.is_set():
