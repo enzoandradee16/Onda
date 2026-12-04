@@ -20,6 +20,7 @@ from preferences import PreferenceStore
 from i18n import tr, set_language
 from error_localization import error_text
 from playback_effects import active as effects_active
+from qt_models_ui import RowsModel
 
 
 class JukeboxBridge(QObject):
@@ -95,6 +96,7 @@ class JukeboxBridge(QObject):
         self.seeks = queue.SimpleQueue()
         self.model = None
         self.records = []
+        self._search_results_model = RowsModel(self)
         self._state = {
             'title': tr('Escolha suas músicas.'),
             'artist': '',
@@ -1633,6 +1635,10 @@ class JukeboxBridge(QObject):
     def translateError(self, text):
         return error_text(text)
 
+    @Property(QObject, constant=True)
+    def playbackSearchResults(self):
+        return self._search_results_model
+
     def refreshSearchResults(self):
         self.update_state(
             results=[
@@ -1650,6 +1656,15 @@ class JukeboxBridge(QObject):
         if "status" in values:
             values.setdefault("status_error", False)
         if any(self._state.get(k) != v for k, v in values.items()):
+            if 'results' in values and self._state['results'] != values['results']:
+                occurrences = {}
+                rows = []
+                for record in values['results']:
+                    source = record.get('source_url') or record.get('title', '')
+                    occurrence = occurrences.get(source, 0)
+                    occurrences[source] = occurrence + 1
+                    rows.append(dict(record, id=f'{occurrence}:{source}'))
+                self._search_results_model.replace(rows)
             self._state.update(values)
             self.changed.emit()
 

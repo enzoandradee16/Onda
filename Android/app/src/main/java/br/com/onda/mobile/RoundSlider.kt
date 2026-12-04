@@ -11,9 +11,19 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.graphics.drawscope.Stroke
 
 /** Keep native slider semantics, gestures and touch targets; customize only the thumb. */
@@ -31,6 +41,7 @@ internal fun RoundSlider(
     markedRange: ClosedFloatingPointRange<Float>? = null,
     markedPoints: List<Double> = emptyList(),
     onMarkedPointMoved: ((Int, Double) -> Unit)? = null,
+    seekPreview: Float? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val movePoint by rememberUpdatedState(onMarkedPointMoved)
@@ -144,15 +155,52 @@ internal fun RoundSlider(
             } else SliderDefaults.Track(sliderState = state, enabled = enabled, thumbTrackGapSize = 0.dp)
         },
         thumb = {
-            Canvas(Modifier.size(24.dp)) {
-                drawCircle(colors.surface, radius = 11.dp.toPx())
-                drawCircle(if (enabled) colors.primary else colors.onSurface.copy(alpha = .38f), radius = 10.dp.toPx())
-                drawCircle(
-                    colors.onSurface.copy(alpha = if (enabled) .45f else .2f),
-                    radius = 10.dp.toPx(),
-                    style = Stroke(1.dp.toPx())
-                )
+            Box(Modifier.size(24.dp)) {
+                Canvas(Modifier.matchParentSize()) {
+                    drawCircle(colors.surface, radius = 11.dp.toPx())
+                    drawCircle(if (enabled) colors.primary else colors.onSurface.copy(alpha = .38f), radius = 10.dp.toPx())
+                    drawCircle(
+                        colors.onSurface.copy(alpha = if (enabled) .45f else .2f),
+                        radius = 10.dp.toPx(),
+                        style = Stroke(1.dp.toPx())
+                    )
+                }
+                if (seekPreview != null && enabled) SeekTimeBubble(seekPreview)
             }
         },
     )
+}
+
+@Composable private fun SeekTimeBubble(seconds: Float) {
+    val gap = with(LocalDensity.current) { 6.dp.roundToPx() }
+    val position = remember(gap) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
+                val x = anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2
+                return IntOffset(
+                    x.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
+                    (anchorBounds.top - popupContentSize.height - gap).coerceAtLeast(0)
+                )
+            }
+        }
+    }
+    Popup(popupPositionProvider = position) {
+        Surface(
+            Modifier.testTag("seek-time-bubble"),
+            color = MaterialTheme.colorScheme.inverseSurface,
+            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+            shape = MaterialTheme.shapes.small
+        ) {
+            Text(
+                mediaClock(seconds.toLong()),
+                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
+    }
 }

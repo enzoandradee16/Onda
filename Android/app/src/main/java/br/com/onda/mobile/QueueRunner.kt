@@ -138,6 +138,7 @@ suspend fun runDownloads(
                         }
                         var failed = false
                         val progressGate = ProgressGate(150)
+                        var output: android.net.Uri? = null
                         val result = MobileEngine.call(
                             context,
                             item.id,
@@ -195,6 +196,7 @@ suspend fun runDownloads(
                                             OndaStore.publicationConfig(config, event),
                                             event.optString("mode")
                                         )
+                                        if (output == null) output = uri
                                         OndaStore.log("Salvo: $uri")
                                     }
 
@@ -202,11 +204,14 @@ suspend fun runDownloads(
                                         if (event.has(
                                                 "path"
                                             )
-                                        ) OndaStore.publish(
-                                            event.getString("path"),
-                                            OndaStore.publicationConfig(config, event),
-                                            event.getString("path").substringAfterLast('.')
-                                        )
+                                        ) {
+                                            val uri = OndaStore.publish(
+                                                event.getString("path"),
+                                                OndaStore.publicationConfig(config, event),
+                                                event.getString("path").substringAfterLast('.')
+                                            )
+                                            if (output == null) output = uri
+                                        }
                                         OndaStore.update(
                                             item.id,
                                             "Baixando",
@@ -280,7 +285,7 @@ suspend fun runDownloads(
                         ) OndaStore.update(item.id, "Erro", message = result.optString("error"))
                         else if (!failed &&
                             result.optInt("code") == 0
-                        ) OndaStore.update(item.id, "Concluído", 100f, "Arquivo salvo")
+                        ) OndaStore.update(item.id, "Concluído", 100f, "Arquivo salvo", output = output)
                         else OndaStore.update(item.id, "Erro")
                     } catch (
                         error: CancellationException

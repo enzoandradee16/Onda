@@ -597,29 +597,36 @@ object OndaStore {
         return false
     }
 
-    @Synchronized fun update(id: String, state: String, progress: Float? = null, message: String? = null, activity: String? = null) {
+    @Synchronized fun update(
+        id: String,
+        state: String,
+        progress: Float? = null,
+        message: String? = null,
+        activity: String? = null,
+        output: Uri? = null
+    ) {
         val previous = items.value.firstOrNull { it.id == id } ?: return
         if (previous.state == state && (progress == null || progress == previous.progress) &&
             (message == null || message == previous.message) &&
-            (activity == null || activity == previous.activity)
+            (activity == null || activity == previous.activity) && output == null
         ) return
         val checkpoint = (progress ?: previous.progress).coerceIn(0f, 100f)
         val saveCheckpoint =
             state != previous.state || kotlin.math.abs(
                 checkpoint - previous.config.optDouble("_resume_progress", 0.0)
             ) >= 5
-        val updatedConfig = if (saveCheckpoint) copyJsonObject(previous.config).put("_resume_progress", checkpoint).put(
+        val updatedConfig = if (saveCheckpoint || output != null) copyJsonObject(previous.config).put("_resume_progress", checkpoint).put(
             "_interrupted",
             state in listOf("Baixando", "Aguardando escolha") ||
                 state == "Pendente" && previous.config.optBoolean("_interrupted")
-        ) else previous.config
-        if (saveCheckpoint) database.writableDatabase.execSQL(
-            "UPDATE queue SET config=? WHERE id=?",
-            arrayOf(updatedConfig.toString(), id)
+        ).apply {
+            if (state == "Concluído" && output != null) put("_download_output_uri", output.toString())
+            else if (state != "Concluído") remove("_download_output_uri")
+        } else previous.config
+        if (updatedConfig !== previous.config) database.writableDatabase.execSQL(
+            "UPDATE queue SET config=?,state=? WHERE id=?",
+            arrayOf(updatedConfig.toString(), state, id)
         )
-        if (previous.state !=
-            state
-        ) database.writableDatabase.execSQL("UPDATE queue SET state=? WHERE id=?", arrayOf(state, id))
         if (previous.state != "Concluído" && state == "Concluído") queueTiming.recordCompletion()
         items.value =
             items.value.map {

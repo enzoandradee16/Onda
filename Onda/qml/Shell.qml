@@ -327,6 +327,7 @@ Pane {
                     Label {text:workspace.clock(playbackTimeline.pressed?playbackTimeline.previewPosition:bridge.sourcePosition);color:bridge.palette.muted}
                     OndaSlider {
                         id:playbackTimeline;objectName:"playbackTimeline";property real previewPosition:0;bufferedValue:bridge.sourceBufferedEnd
+                        showTimePreview: true
                         Layout.fillWidth:true;from:0;to:Math.max(1,bridge.sourceDuration)
                         markedRange: bridge.repeatSection
                         markedPoints: bridge.repeatSectionMarks

@@ -1,6 +1,8 @@
 package br.com.onda.mobile
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -53,6 +55,42 @@ class OperationFeedbackTest {
             compose.onNodeWithText("Resultado: Segunda música").assertExists()
         } finally {
             fixture.callAttr("stop_enter_search_fixture")
+            compose.runOnUiThread { store.clear() }
+        }
+    }
+
+    @Test fun catalogResultsKeepTheirPositionDuringLoadingAndNavigation() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        OndaStore.initialize(context)
+        val store = ViewModelStore()
+        val vm = OndaViewModel(ApplicationProvider.getApplicationContext())
+        store.put("search", vm)
+        val visible = mutableStateOf(true)
+        try {
+            vm.searchResults.value = (0..40).map {
+                JSONObject().put("title", "Search item $it").put("source_url", "https://example.com/$it")
+                    .put("platform", "Apple / iTunes")
+            }
+            compose.setContent {
+                MaterialTheme {
+                    val pages = rememberSaveableStateHolder()
+                    if (visible.value) pages.SaveableStateProvider("catalog") { SearchPage(vm, {}) }
+                }
+            }
+            val list = compose.onNodeWithTag("catalog-search-list")
+            compose.runOnIdle { vm.catalogSearching.value = true }
+            compose.onNodeWithTag("catalog-search-loading").assertExists()
+            compose.runOnIdle { vm.catalogSearching.value = false }
+            list.performScrollToNode(hasText("Search item 12"))
+            val row = compose.onNodeWithText("Search item 12")
+            val top = row.getUnclippedBoundsInRoot().top
+            compose.runOnIdle { vm.catalogSearching.value = true }
+            assertEquals(top, row.getUnclippedBoundsInRoot().top)
+            compose.runOnIdle { visible.value = false }
+            list.assertDoesNotExist()
+            compose.runOnIdle { visible.value = true }
+            assertEquals(top, row.getUnclippedBoundsInRoot().top)
+        } finally {
             compose.runOnUiThread { store.clear() }
         }
     }

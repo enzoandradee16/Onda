@@ -220,13 +220,16 @@ class OnlineImageGalleryTest {
                         model.onlineImageThumbnail.value?.has("path") == true
                 }
                 compose.onNodeWithText("2 / 2").assertExists()
-                compose.onNodeWithTag("images-share-link").assertExists()
-                compose.onNodeWithTag("images-download").assertExists()
+                compose.onNodeWithTag("images-share-link").assertIsDisplayed()
+                compose.onNodeWithTag("images-download").assertIsDisplayed()
                 assertEquals(history, OndaStore.history.value.map { it.id })
                 assertEquals(queue, OndaStore.items.value.map { it.id })
                 compose.onNodeWithTag("images-options").performScrollTo().assertIsDisplayed()
                 compose.onNodeWithText("Tamanho máximo").assertExists()
+                compose.onNodeWithText("Manter proporção").assertDoesNotExist()
+                compose.onNodeWithTag("image-geometry-section").performScrollTo().performClick()
                 compose.onNodeWithText("Manter proporção").assertExists()
+                compose.onNodeWithTag("images-download").assertIsDisplayed()
                 compose.onNodeWithTag("images-more-actions").performScrollTo().performClick()
                 compose.onNodeWithText("Escolher arquivo").assertExists()
             } finally {
@@ -254,6 +257,8 @@ class OnlineImageGalleryTest {
         }
         try {
             compose.setContent { MaterialTheme { ImagesPage(model) } }
+            compose.onNodeWithTag("image-background-color-picker").assertDoesNotExist()
+            compose.onNodeWithTag("image-background-section").performScrollTo().performClick()
             compose.onNodeWithTag("image-background-color-picker").performScrollTo().performClick()
             compose.onNodeWithTag("custom-accent-hex").performTextReplacement("#FA0088")
             compose.onNodeWithTag("apply-custom-accent").performScrollTo().performClick()

@@ -58,7 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
     changed: (Boolean) -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(
+        settingsSearchModifier(title, Modifier.fillMaxWidth()).heightIn(
             min = 56.dp
         ).toggleable(
             value = checked,
@@ -70,7 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            UiText(title, style = MaterialTheme.typography.bodyLarge)
+            Text(translateUi(title, LocalUiLanguage.current), style = MaterialTheme.typography.bodyLarge)
             if (subtitle.isNotBlank()) UiText(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,

@@ -260,20 +260,25 @@ internal class JukeboxController(
     }
     val sectionMarks = MutableStateFlow<List<Double>>(emptyList())
     private var sectionTrack = ""
+    private fun sectionDuration(model: JSONObject?): Double =
+        model?.optDouble("duration", 0.0) ?: playbackQueue.value.firstOrNull {
+            it.optString("_queue_id") == currentQueueId.value
+        }?.optDouble("duration_ms", 0.0)?.div(1000.0) ?: 0.0
+
     private fun activeSection(): List<Double> {
         val marks = sectionMarks.value
-        val model = state.value.model ?: return emptyList()
         return if (marks.isNotEmpty() && sectionTrack == currentQueueId.value) {
             val start = marks[0].coerceAtLeast(0.0)
-            val end = marks[1].takeIf { it >= 0 } ?: model.optDouble("duration", 0.0)
+            val end = marks[1].takeIf { it >= 0 } ?: sectionDuration(state.value.model)
             if (end - start >= .1) listOf(start, end) else emptyList()
         } else emptyList()
     }
 
     fun markSectionStart() {
         val current = state.value
-        val model = current.model ?: return
-        val at = sessionSeconds(model, current.index, current.phase.toDouble())
+        val duration = sectionDuration(current.model)
+        if (duration <= 0.0) return
+        val at = sessionSeconds(current.model, current.index, current.phase.toDouble()).coerceAtMost(duration)
         val end = sectionMarks.value.getOrNull(1)?.takeIf { sectionTrack == currentQueueId.value } ?: -1.0
         sectionTrack = currentQueueId.value
         sectionMarks.value = listOf(at, end.takeIf { it - at >= .1 } ?: -1.0)
@@ -282,8 +287,9 @@ internal class JukeboxController(
     fun markSectionEnd() {
         val start = sectionMarks.value.firstOrNull()?.takeIf { sectionTrack == currentQueueId.value } ?: -1.0
         val current = state.value
-        val model = current.model ?: return
-        val at = sessionSeconds(model, current.index, current.phase.toDouble())
+        val duration = sectionDuration(current.model)
+        if (duration <= 0.0) return
+        val at = sessionSeconds(current.model, current.index, current.phase.toDouble()).coerceAtMost(duration)
         sectionTrack = currentQueueId.value
         sectionMarks.value = listOf(start.takeIf { at - it >= .1 } ?: -1.0, at)
         activeSection().firstOrNull()?.let(::seekSeconds)
@@ -296,10 +302,11 @@ internal class JukeboxController(
 
     fun moveSectionPoint(index: Int, seconds: Double) {
         val marks = sectionMarks.value
-        val model = state.value.model ?: return
+        val duration = sectionDuration(state.value.model)
+        if (duration <= 0.0) return
         if (sectionTrack != currentQueueId.value || marks.getOrNull(index)?.let { it >= 0 } != true) return
         val lower = if (index == 1) marks[0].coerceAtLeast(0.0) + .1 else 0.0
-        val upper = if (index == 0 && marks[1] >= 0) marks[1] - .1 else model.optDouble("duration", 0.0)
+        val upper = if (index == 0 && marks[1] >= 0) marks[1] - .1 else duration
         if (lower > upper) return
         sectionMarks.value = marks.toMutableList().apply { this[index] = seconds.coerceIn(lower, upper) }
     }

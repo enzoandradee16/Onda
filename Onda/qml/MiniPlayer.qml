@@ -143,6 +143,7 @@ ApplicationWindow {
             Label {text: workspace.clock(miniTimeline.pressed ? miniTimeline.previewPosition : mini.position);color: bridge.palette.muted}
             MiniSlider {
                 id:miniTimeline;objectName:"miniTimeline";property real previewPosition:0;bufferedValue:bridge.sourceBufferedEnd
+                showTimePreview: true
                 Layout.fillWidth:true;from:0;to:Math.max(1,mini.duration);enabled:mini.duration>0
                 Binding {target:miniTimeline;property:"value";value:mini.position;when:!miniTimeline.pressed;restoreMode:Binding.RestoreNone}
                 onMoved:{previewPosition=value;if(!pressed)workspace.seekLyrics(value,true)}

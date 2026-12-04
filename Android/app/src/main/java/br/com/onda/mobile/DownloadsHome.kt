@@ -335,7 +335,7 @@ internal fun DownloadsHome(vm: OndaViewModel) {
                     DownloadSummaryCard(item, vm, settings, selectionMode, item.id in selected, { checked ->
                         selected =
                             if (checked) selected + item.id else selected - item.id
-                    }, queueActivity(item, running, settings, connected, pauseReason))
+                    }, queueActivity(item, running, settings, connected, pauseReason), running && DownloadRuntime.paused)
                     if (!completed &&
                         !selectionMode
                     ) QueueDragHandle(
@@ -402,7 +402,8 @@ private fun DownloadsOrganization(
     selectionMode: Boolean,
     selected: Boolean,
     onSelect: (Boolean) -> Unit,
-    activity: String
+    activity: String,
+    queuePaused: Boolean
 ) {
     var menu by remember { mutableStateOf(false) }
     val cardSize = settings.optString("queue_card_size", "Grande")
@@ -464,6 +465,50 @@ private fun DownloadsOrganization(
                 false
         }) { UiText("Cancelar") }
     })
+    val savedUri = item.config.optString("_download_output_uri")
+    val saved = remember(published, savedUri) { published.firstOrNull { it.uri == savedUri } }
+    val advice = if (item.state == "Erro") failureAdvice(item.message).second else "Tentar novamente"
+    val action = when {
+        item.state == "Concluído" && initialImage != null ->
+            Triple("image", "Ver imagens", { imagePreview = true })
+        item.state == "Concluído" && savedUri.isNotBlank() ->
+            Triple("file", "Abrir arquivo", {
+                runCatching { OndaStore.open(savedUri, saved?.mode.orEmpty()) }
+                    .onFailure { vm.showNotice("Abrir arquivo", "Não foi possível abrir este arquivo.") }
+                Unit
+            })
+        queuePaused && item.state in listOf("Pendente", "Pausado", "Baixando", "Aguardando escolha") ->
+            Triple("play", "Retomar fila", { DownloadService.control(OndaStore.context, "resume") })
+        item.state in listOf("Baixando", "Aguardando escolha") ->
+            Triple("pause", "Pausar fila", { DownloadService.control(OndaStore.context, "pause") })
+        item.state == "Pendente" -> {
+            val label = if (item.config.optBoolean("_interrupted")) "Retomar" else "Baixar agora"
+            Triple("download", label, { DownloadService.start(OndaStore.context, item.id) })
+        }
+        item.state in listOf("Erro", "Cancelado") -> Triple("repeat", advice, {
+            when (advice) {
+                "Atualizar link" -> {
+                    replacement = item.config.optString("url")
+                    invalidLink = false
+                    repairLink = true
+                }
+                "Verificar acesso" -> runCatching {
+                    OndaStore.context.startActivity(
+                        android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse(item.config.optString("url"))
+                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }.onFailure { vm.showNotice("Verificar acesso", "Não foi possível abrir a origem.") }
+                else -> {
+                    OndaStore.retry(setOf(item.id))
+                    DownloadService.start(OndaStore.context, item.id)
+                }
+            }
+            Unit
+        })
+        else -> null
+    }
     val modifier = Modifier.fillMaxWidth().testTag("download-summary-${item.id}").then(
         if (selectionMode &&
             !immediate
@@ -549,33 +594,9 @@ private fun DownloadsOrganization(
                 ) TextButton(onClick = {
                     imagePreview = true
                 }, modifier = Modifier.testTag("download-image-preview-${item.id}")) { UiText("Ver imagens") }
-                if (item.state == "Erro") {
-                    val advice = failureAdvice(item.message)
-                    UiText(advice.first, style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = {
-                        when (advice.second) {
-                            "Atualizar link" -> {
-                                replacement = item.config.optString("url")
-                                invalidLink = false
-                                repairLink = true
-                            }
-
-                            "Verificar acesso" -> runCatching {
-                                OndaStore.context.startActivity(
-                                    android.content.Intent(
-                                        android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse(item.config.optString("url"))
-                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }.onFailure { vm.showNotice("Verificar acesso", "Não foi possível abrir a origem.") }
-
-                            else -> {
-                                OndaStore.retry(setOf(item.id))
-                                DownloadService.start(OndaStore.context, item.id)
-                            }
-                        }
-                    }) { UiText(advice.second) }
-                }
+                if (item.state == "Erro") UiText(
+                    failureAdvice(item.message).first, style = MaterialTheme.typography.bodySmall
+                )
                 if (item.state in
                     listOf("Baixando", "Aguardando escolha")
                 ) Row(
@@ -619,9 +640,17 @@ private fun DownloadsOrganization(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (item.state ==
-                "Concluído"
-            ) OndaIcon("check", "Concluído", Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+            if (!selectionMode) {
+                if (action != null) {
+                    val (icon, label, perform) = action
+                    FilledTonalIconButton(
+                        onClick = perform,
+                        modifier = Modifier.testTag("download-primary-${item.id}")
+                    ) {
+                        OndaIcon(icon, label, Modifier.size(21.dp))
+                    }
+                } else Spacer(Modifier.width(48.dp))
+            }
             Box {
                 IconButton(onClick = {
                     menu = true

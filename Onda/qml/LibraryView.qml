@@ -6,6 +6,25 @@ ColumnLayout {
     id: page
     property string mode: workspace.currentPage
     property bool catalog: mode === "catalog"
+    property real catalogScrollOffset: 0
+    property bool trackCatalogScroll: false
+    signal catalogScrolled(real position)
+    readonly property bool catalogSearching: catalog && workspace.activityValue(workspace.statusRevision, "busy").includes("search")
+    function restoreCatalogScroll() {
+        trackCatalogScroll = false;
+        if (!catalog)
+            return;
+        Qt.callLater(function () {
+            if (!page.catalog)
+                return;
+            libraryList.forceLayout();
+            const available = Math.max(0, libraryList.contentHeight + libraryList.bottomMargin - libraryList.height);
+            libraryList.contentY = libraryList.originY + Math.min(page.catalogScrollOffset, available);
+            page.trackCatalogScroll = true;
+        });
+    }
+    onCatalogChanged: restoreCatalogScroll()
+    Component.onCompleted: restoreCatalogScroll()
     property bool history: mode === "history"
     readonly property bool spotifyBrowsing: !catalog && !history && !!workspace.optionValue(workspace.optionsRevision, "spotifyPlaylistsVisible")
     readonly property string cardSizeKey: history ? "history_card_size" : catalog ? "catalog_card_size" : "playlist_card_size"
@@ -644,14 +663,33 @@ ColumnLayout {
             onTriggered: workspace.collectionFilterModel.setFilters(collectionTitle.text, collectionArtist.text, collectionAlbum.text, collectionDate.filterDate)
         }
     }
-    CardSizeControl {
-        objectName: "collectionCardSizeControl"
+    RowLayout {
         visible: !page.spotifyBrowsing && (page.catalog || page.history || !page.collectionOpen)
         Layout.alignment: Qt.AlignRight
-        settingKey: page.cardSizeKey
+        PlaybackButton {
+            objectName: "catalogScrollToTop"
+            visible: page.catalog
+            enabled: !libraryList.atYBeginning
+            glyph: "up"
+            Accessible.name: bridge.translate("Voltar ao início")
+            onClicked: libraryList.positionViewAtBeginning()
+        }
+        CardSizeControl {
+            objectName: "collectionCardSizeControl"
+            settingKey: page.cardSizeKey
+        }
     }
-    Flow {
+    Card {
         id: batchActions
+        objectName: "librarySelectionActions"
+        parent: libraryList
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: 24
+        anchors.bottomMargin: 8
+        z: 10
+        width: Math.min(parent.width - 32, batchRow.implicitWidth + 16)
+        height: batchRow.implicitHeight + 12
         readonly property string selectionModel: page.history ? "history" : page.catalog ? "catalog" : "playlists"
         property int selectionRevision: 0
         readonly property int selectedCount: workspace.checkedMusicCount(selectionRevision, selectionModel)
@@ -666,25 +704,40 @@ ColumnLayout {
             function onRowsRemoved() { Qt.callLater(batchActions.updateSelectionCount); }
         }
         visible: !page.spotifyBrowsing && selectedCount > 0
-        Layout.fillWidth: true
-        spacing: 6
-        Label {
-            text: bridge.translate("Selecionados") + " " + parent.selectedCount
-            color: bridge.palette.text
-        }
-        ActionButton {
-            visible: !page.history
-            text: bridge.translate("Adicionar à fila")
-            onClicked: workspace.invoke("music_batch", {model: parent.selectionModel, command: "queue"})
-        }
-        ActionButton {
-            visible: !page.history
-            text: bridge.translate("Baixar agora")
-            onClicked: workspace.invoke("music_batch", {model: parent.selectionModel, command: "download"})
-        }
-        ActionButton {
-            text: bridge.translate("Limpar seleção")
-            onClicked: workspace.invoke("music_batch", {model: parent.selectionModel, command: "clear"})
+        RowLayout {
+            id: batchRow
+            anchors.fill: parent
+            anchors.margins: 6
+            spacing: 6
+            Label {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                text: bridge.translate("Selecionados") + " " + batchActions.selectedCount
+                color: bridge.palette.text
+            }
+            ActionButton {
+                visible: !page.history
+                compact: true
+                text: bridge.translate("Ações")
+                onClicked: batchMenu.popup()
+                OndaMenu {
+                    id: batchMenu
+                    OndaMenuItem {
+                        text: bridge.translate("Adicionar à fila")
+                        onTriggered: workspace.invoke("music_batch", {model: batchActions.selectionModel, command: "queue"})
+                    }
+                    OndaMenuItem {
+                        text: bridge.translate("Baixar agora")
+                        onTriggered: workspace.invoke("music_batch", {model: batchActions.selectionModel, command: "download"})
+                    }
+                }
+            }
+            ActionButton {
+                compact: true
+                text: "×"
+                Accessible.name: bridge.translate("Limpar seleção")
+                onClicked: workspace.invoke("music_batch", {model: batchActions.selectionModel, command: "clear"})
+            }
         }
     }
     OndaListView {
@@ -694,9 +747,28 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         clip: true
+        bottomMargin: batchActions.height + 16
         spacing: Math.round((page.tinyCards ? 2 : 10) * bridge.spacing)
         reuseItems: true
+        boundsBehavior: page.catalog ? Flickable.StopAtBounds : Flickable.DragAndOvershootBounds
+        onContentYChanged: {
+            if (page.catalog && page.trackCatalogScroll && page.visible && count > 0)
+                page.catalogScrolled(Math.max(0, contentY - originY));
+        }
         model: page.catalog ? workspace.catalogModel : page.history ? workspace.historyModel : workspace.collectionFilterModel
+        BusyIndicator {
+            parent: libraryList
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.rightMargin: 24
+            anchors.topMargin: 8
+            width: 30
+            height: 30
+            running: page.catalogSearching && libraryList.count > 0
+            visible: running
+            Accessible.name: bridge.translate("Pesquisando músicas…")
+            objectName: "catalogSearchLoading"
+        }
         EmptyState {
             objectName: "libraryEmptyState"
             anchors.fill: parent
@@ -708,6 +780,7 @@ ColumnLayout {
         ScrollToTop {
             target: libraryList
             viewport: libraryList
+            visible: !page.catalog && libraryList.contentY > libraryList.originY
         }
         delegate: Card {
             id: rowCard
@@ -1027,13 +1100,18 @@ ColumnLayout {
                         elide: Text.ElideRight
                     }
                     Label {
-                        visible: !page.history && !!text
+                        id: catalogMetadataLine
+                        visible: page.catalog || (!page.history && !!text)
+                        Layout.preferredHeight: page.catalog ? catalogLine.height : implicitHeight
+                        FontMetrics { id: catalogLine; font: catalogMetadataLine.font }
                         text: workspace.albumReleaseText(rowCard.entry)
                         color: bridge.palette.muted
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                     }
                     PlatformBadge {
+                        visible: page.catalog || imageMedia || (!!platformKey && !!label)
+                        Layout.preferredHeight: page.catalog ? Math.max(20, catalogLine.height) : implicitHeight
                         imageMedia: !!rowCard.entry.is_image
                         platformKey: rowCard.entry.platform_key || ""
                         label: rowCard.entry.platform || ""
@@ -1041,8 +1119,9 @@ ColumnLayout {
                     Label {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
-                        visible: !page.history && (!!rowCard.entry.comparison || (!!rowCard.entry.service && rowCard.entry.service !== rowCard.entry.platform))
-                        text: (rowCard.entry.comparison || rowCard.entry.service || rowCard.entry.platform || "")
+                        Layout.preferredHeight: page.catalog ? catalogLine.height : implicitHeight
+                        visible: page.catalog || (!page.history && !!text)
+                        text: rowCard.entry.comparison || (rowCard.entry.service !== rowCard.entry.platform ? rowCard.entry.service || "" : "")
                         color: bridge.palette.muted
                     }
                     Flow {

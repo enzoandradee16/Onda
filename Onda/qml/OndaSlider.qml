@@ -8,10 +8,35 @@ Slider {
     property var markedPoints: []
     property int previewMarker: -1
     property real previewMarkerValue: 0
+    property bool showTimePreview: false
     signal markedPointMoved(int index, real value)
     implicitHeight: 34
     from: 0
     to: 100
+    z: timePreview.visible ? 4 : 0
+    Rectangle {
+        id: timePreview
+        objectName: "seekTimeBubble"
+        visible: control.showTimePreview && control.enabled && (control.pressed || control.previewMarker >= 0)
+        readonly property real seconds: control.previewMarker >= 0 ? control.previewMarkerValue : control.value
+        readonly property real centerX: control.previewMarker >= 0
+            ? control.background.x + control.background.width * (seconds - control.from) / Math.max(.001, control.to - control.from)
+            : control.handle.x + control.handle.width / 2
+        x: Math.max(0, Math.min(control.width - width, centerX - width / 2))
+        y: control.handle.y - height - 5
+        width: timeLabel.implicitWidth + 16
+        height: timeLabel.implicitHeight + 8
+        radius: 8
+        color: bridge.palette.surface
+        border.color: bridge.palette.line
+        z: 4
+        Label {
+            id: timeLabel
+            anchors.centerIn: parent
+            text: timePreview.visible ? workspace.clock(timePreview.seconds) : ""
+            color: bridge.palette.text
+        }
+    }
     background: Rectangle {
         x: control.leftPadding
         y: control.topPadding + control.availableHeight / 2 - height / 2

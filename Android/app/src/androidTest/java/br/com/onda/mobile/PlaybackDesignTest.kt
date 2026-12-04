@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.util.Base64
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
@@ -24,6 +25,12 @@ class PlaybackDesignTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     private fun screen(body: (OndaViewModel) -> Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+                context.packageName,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            )
+        }
         val store = ViewModelStore()
         OndaStore.initialize(context)
         MobileEngine.initialize(context)
@@ -411,6 +418,93 @@ class PlaybackDesignTest {
         compose.onNodeWithTag("playback-queue-page").assertDoesNotExist()
         compose.onNodeWithTag("nav-Pesquisar").assertIsSelected()
         compose.onNodeWithTag("playback-search-input").assertDoesNotExist()
+    }
+
+    @Test fun restoredTrackShowsAndAppliesSectionMarkersBeforePlayback() = screen { vm ->
+        compose.runOnIdle {
+            vm.jukebox.playbackQueue.value = listOf(
+                JSONObject().put("_queue_id", "restored-section").put("title", "Restored track")
+                    .put("source_url", "https://example.com/section").put("duration_ms", 180_000)
+                    .put("_restore_seconds", 10.0)
+            )
+            vm.jukebox.currentQueueId.value = "restored-section"
+            vm.jukebox.state.value = JukeboxState(title = "Restored track", paused = true)
+        }
+        compose.onNodeWithTag("compact-player-expand").performClick()
+        compose.onNodeWithTag("expanded-player-mark-start").assertIsDisplayed().assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(10.0, -1.0), vm.jukebox.sectionMarks.value)
+            vm.jukebox.seekSeconds(20.0)
+        }
+        compose.onNodeWithTag("expanded-player-mark-end").assertIsDisplayed().assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(10.0, 20.0), vm.jukebox.sectionMarks.value)
+            assertNull(vm.jukebox.state.value.model)
+        }
+    }
+
+    @Test fun expandedArtworkLeavesRoomForTheControlsOnShortScreens() {
+        val wide = 400.dp
+        assertTrue(expandedPlaybackArtworkSize(wide, 520.dp, 1f) < expandedPlaybackArtworkSize(wide, 800.dp, 1f))
+        assertTrue(expandedPlaybackArtworkSize(wide, 520.dp, 1.4f) < expandedPlaybackArtworkSize(wide, 520.dp, 1f))
+        assertEquals(160.dp, expandedPlaybackArtworkSize(wide, 520.dp, 1f))
+    }
+
+    @Test fun compactPlaybackBarCanBeRecollectedWithGestures() = screen { vm ->
+        val model = JSONObject().put("source", "fixture.mp3").put("duration", 180)
+        compose.runOnIdle {
+            vm.jukebox.state.value = JukeboxState(title = "Fixture track", model = model, paused = true)
+        }
+        val player = compose.onNodeWithTag("android-compact-player").assertIsDisplayed()
+        val fullBounds = player.getUnclippedBoundsInRoot()
+        player.performTouchInput {
+            down(center)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, height * .27f))
+        }
+        assertTrue(player.getUnclippedBoundsInRoot().top > fullBounds.top)
+        player.performTouchInput { up() }
+        assertEquals(fullBounds, player.getUnclippedBoundsInRoot())
+        player.performTouchInput { swipeDown() }
+        player.assertDoesNotExist()
+        val handle = compose.onNodeWithTag("compact-player-handle").assertIsDisplayed()
+        val handleBounds = handle.getUnclippedBoundsInRoot()
+        assertTrue(handleBounds.bottom - handleBounds.top < fullBounds.bottom - fullBounds.top)
+        compose.runOnIdle {
+            assertSame(model, vm.jukebox.state.value.model)
+            assertTrue(vm.jukebox.state.value.paused)
+        }
+        handle.performTouchInput { swipeUp() }
+        player.assertIsDisplayed()
+        player.performTouchInput { swipeDown() }
+        handle.performClick()
+        player.assertIsDisplayed()
+        compose.onNodeWithTag("compact-player-expand").performClick()
+        val expanded = compose.onNodeWithTag("android-expanded-player").assertIsDisplayed()
+        val timeline = compose.onNodeWithTag("expanded-player-timeline")
+        timeline.performTouchInput {
+            down(center)
+            moveBy(androidx.compose.ui.geometry.Offset(width * .2f, 0f))
+        }
+        compose.onNodeWithTag("seek-time-bubble").assertIsDisplayed()
+        timeline.performTouchInput { up() }
+        compose.onNodeWithTag("seek-time-bubble").assertDoesNotExist()
+        val expandedTop = expanded.getUnclippedBoundsInRoot().top
+        expanded.performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(center.x, height * .25f))
+            moveBy(androidx.compose.ui.geometry.Offset(0f, height * .06f))
+        }
+        assertTrue(expanded.getUnclippedBoundsInRoot().top > expandedTop)
+        expanded.performTouchInput { up() }
+        assertEquals(expandedTop, expanded.getUnclippedBoundsInRoot().top)
+        expanded.performTouchInput {
+            swipe(
+                start = androidx.compose.ui.geometry.Offset(center.x, height * .25f),
+                end = androidx.compose.ui.geometry.Offset(center.x, height * .55f)
+            )
+        }
+        expanded.assertDoesNotExist()
+        player.assertIsDisplayed()
+        compose.runOnIdle { assertSame(model, vm.jukebox.state.value.model) }
     }
 
     @Test fun queuePageKeepsHistorySearchReorderingAndOnePlayer() = screen { vm ->

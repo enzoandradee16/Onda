@@ -1,12 +1,15 @@
 package br.com.onda.mobile
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.padding
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import java.text.Normalizer
@@ -104,13 +107,19 @@ internal fun settingsSearchModifier(text: String, modifier: Modifier): Modifier 
     val target = LocalSettingsSearchTarget.current
     if (target.isBlank() || target != text) return modifier
     val requester = remember { BringIntoViewRequester() }
-    LaunchedEffect(target) {
-        delay(240)
+    var placed by remember(target) { mutableStateOf(false) }
+    var highlighted by remember(target) { mutableStateOf(false) }
+    val alpha by animateFloatAsState(if (highlighted) .25f else 0f, tween(260), label = "settingsSearchHighlight")
+    LaunchedEffect(target, placed) {
+        if (!placed) return@LaunchedEffect
         requester.bringIntoView()
+        highlighted = true
+        delay(1400)
+        highlighted = false
     }
-    return modifier.bringIntoViewRequester(
-        requester
-    ).background(MaterialTheme.colorScheme.primary.copy(alpha = .18f)).padding(3.dp)
+    return modifier.bringIntoViewRequester(requester)
+        .onGloballyPositioned { placed = true }
+        .background(MaterialTheme.colorScheme.primary.copy(alpha = alpha), RoundedCornerShape(12.dp))
 }
 
 internal fun settingsCategoryOrder(): List<String> {

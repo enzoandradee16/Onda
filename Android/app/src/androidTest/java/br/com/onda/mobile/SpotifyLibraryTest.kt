@@ -38,8 +38,9 @@ class SpotifyLibraryTest {
             compose.setContent { MaterialTheme { CollectionsPage(vm) } }
             compose.waitUntil(15000) { vm.spotifyPlaylists.value.size == 1 && !vm.busy.value }
             compose.onNodeWithTag("spotify-playlist-" + "A".repeat(22)).performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("Usar em reprodução").assertIsEnabled()
-            compose.onNodeWithText("Abrir coleção").performClick()
+            compose.onNodeWithText("Baixar agora").performScrollTo().assertIsEnabled()
+            compose.onNodeWithText("Adicionar aos downloads").performScrollTo().assertIsEnabled()
+            compose.onNodeWithText("Abrir coleção").performScrollTo().assertIsEnabled().performClick()
             compose.waitUntil(15000) { vm.collection.value.optJSONArray("tracks")?.length() == 1 && !vm.busy.value }
             assertEquals("Fixture playlist", vm.collection.value.getString("title"))
             assertEquals(

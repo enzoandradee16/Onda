@@ -66,13 +66,13 @@ val categories = linkedMapOf(
     var reset by remember { mutableStateOf(false) }
     var instagramSession by remember { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var searchTarget by remember { mutableStateOf("") }
+    var searchTarget by remember { mutableStateOf<SettingsSearchEntry?>(null) }
     androidx.activity.compose.BackHandler {
         if (searchQuery.isNotBlank()) {
             searchQuery = ""
         } else if (!overview) {
             overview = true
-            searchTarget = ""
+            searchTarget = null
         } else close()
     }
     val searchEntries = remember { settingsSearchEntries() }
@@ -148,7 +148,7 @@ val categories = linkedMapOf(
                 IconButton(onClick = {
                     if (overview) close() else {
                         overview = true
-                        searchTarget = ""
+                        searchTarget = null
                     }
                 }) { OndaIcon("back", "Voltar", Modifier.size(24.dp)) }
                 ToolHeading(if (overview) "Configurações" else names[pager.currentPage])
@@ -157,7 +157,7 @@ val categories = linkedMapOf(
                 searchQuery,
                 {
                     searchQuery = it
-                    searchTarget = ""
+                    searchTarget = null
                 },
                 label = {
                     UiText("Pesquisar configurações")
@@ -177,7 +177,7 @@ val categories = linkedMapOf(
                     searchResults.forEach { entry ->
                         TextButton(
                             onClick = {
-                                searchTarget = entry.label
+                                searchTarget = entry
                                 searchQuery = ""
                                 overview = false
                                 keyboard?.hide()
@@ -288,12 +288,13 @@ val categories = linkedMapOf(
                     Spacer(Modifier.height(12.dp))
                 }
             } else {
-                CompositionLocalProvider(LocalSettingsSearchTarget provides searchTarget) {
-                    HorizontalPager(
-                        state = pager,
-                        modifier = Modifier.weight(1f).testTag("settings-pages"),
-                        verticalAlignment = androidx.compose.ui.Alignment.Top
-                    ) { page ->
+                HorizontalPager(
+                    state = pager,
+                    modifier = Modifier.weight(1f).testTag("settings-pages"),
+                    verticalAlignment = androidx.compose.ui.Alignment.Top
+                ) { page ->
+                    val target = searchTarget?.takeIf { it.category == names[page] && pager.settledPage == page }
+                    CompositionLocalProvider(LocalSettingsSearchTarget provides target?.label.orEmpty()) {
                         Column(
                             Modifier.fillMaxSize().verticalScroll(
                                 rememberScrollState()

@@ -176,6 +176,7 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val busy = MutableStateFlow(false)
+    val catalogSearching = MutableStateFlow(false)
     val status = MutableStateFlow("")
     val addingToQueue = MutableStateFlow(false)
     val queueNavigation = MutableStateFlow(false)
@@ -1437,6 +1438,7 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (error: Exception) {
                 report(uiExceptionMessage(error, "Erro na operação"), true)
             } finally {
+                if (action == "search") catalogSearching.value = false
                 if (action == "audio_batch_edit") payload.optJSONArray("sources")?.objects()?.forEach { entry ->
                     val file = java.io.File(entry.optString("source"))
                     val imports = java.io.File(getApplication<Application>().filesDir, "imports").canonicalFile
@@ -1560,8 +1562,9 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val revision = ++searchRevision
+        catalogSearching.value = true
         operation("search", config.put("query", query).put("provider", provider).put("refresh_search", refresh)) {
-            if (revision == searchRevision) {
+            if (revision == searchRevision && !it.optBoolean("cancelled") && it.has("tracks")) {
                 searchResults.value = it.optJSONArray("tracks")?.objects() ?: emptyList()
                 status.value =
                     listOf(

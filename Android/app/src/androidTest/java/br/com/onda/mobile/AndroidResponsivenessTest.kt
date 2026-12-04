@@ -70,7 +70,7 @@ class AndroidResponsivenessTest {
                 MaterialTheme {
                     val metadata by RemotePlaybackRuntime.presentationState.collectAsStateWithLifecycle()
                     SideEffect { renders++ }
-                    RemotePlaybackSurface(metadata, vm, false)
+                    RemotePlaybackSurface(metadata, vm, false, collapsed = false, onCollapsedChange = {})
                 }
             }
             compose.onNodeWithText("1:15").assertExists()

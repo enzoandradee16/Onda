@@ -45,7 +45,11 @@ class DownloadsHomeTest {
                         "$prefix Track $index",
                         extra = JSONObject().put("queue_info", JSONObject().put("title", "$prefix Track $index"))
                     )
-                OndaStore.update(ids.last(), state)
+                OndaStore.update(
+                    ids.last(),
+                    state,
+                    output = if (state == "Concluído") android.net.Uri.parse("content://test/download") else null
+                )
             }
             val dark = mutableStateOf(false)
             compose.setContent {
@@ -69,14 +73,19 @@ class DownloadsHomeTest {
             }
             compose.onNodeWithText("Fila de downloads").assertDoesNotExist()
             compose.onNodeWithTag("queue-view-control").assertDoesNotExist()
-            menu("Buscar na fila")
+            menu("Buscar downloads")
             compose.onNodeWithTag("queue-search").performTextInput(prefix)
             compose.onNodeWithTag("download-summary-${ids[0]}").performScrollTo().assertExists()
+            val pendingAction = compose.onNodeWithTag("download-primary-${ids[0]}")
+                .assert(hasContentDescription("Baixar agora"))
+            val actionLeft = pendingAction.getUnclippedBoundsInRoot().left
             menu("Filtrar e ordenar")
             compose.onNodeWithText("Todos").performClick()
             compose.onNodeWithText("Com falha").performClick()
             compose.onNodeWithText("Aplicar").performClick()
             compose.onNodeWithTag("download-summary-${ids[0]}").assertDoesNotExist()
+            val failedAction = compose.onNodeWithTag("download-primary-${ids[1]}").performScrollTo().assertIsEnabled()
+            assertEquals(actionLeft, failedAction.getUnclippedBoundsInRoot().left)
             compose.onNodeWithTag("download-menu-${ids[1]}").performScrollTo().performClick()
             compose.onAllNodesWithText("Tentar novamente").onLast().performClick()
             compose.waitUntil(5000) { OndaStore.items.value.first { it.id == ids[1] }.state == "Pendente" }
@@ -87,9 +96,10 @@ class DownloadsHomeTest {
             compose.waitUntil(5000) { OndaStore.items.value.none { it.id == ids[0] } }
             assertTrue(OndaStore.items.value.any { it.id == ids[1] })
             assertTrue(OndaStore.items.value.any { it.id == ids[2] })
-            compose.onNodeWithText("Pronto").performClick()
+            menu("Concluir seleção")
             compose.onNodeWithText("Concluídos").performClick()
             compose.onNodeWithTag("download-summary-${ids[2]}").performScrollTo().assertExists()
+            compose.onNodeWithTag("download-primary-${ids[2]}").assert(hasContentDescription("Abrir arquivo"))
             menu("Filtrar e ordenar")
             compose.onNodeWithText("Todos").performClick()
             compose.onAllNodesWithText("Concluídos").onLast().performClick()

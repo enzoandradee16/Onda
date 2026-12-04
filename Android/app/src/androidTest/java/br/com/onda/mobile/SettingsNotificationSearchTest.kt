@@ -1,7 +1,8 @@
 package br.com.onda.mobile
 
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -11,24 +12,23 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class SettingsNotificationSearchTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule val compose = createComposeRule()
 
     @Test fun notificationSearchShowsCategoriesAndOpensRealControl() {
-        compose.waitForIdle()
-        if (compose.onAllNodesWithText(
-                "Agora não"
-            ).fetchSemanticsNodes().isNotEmpty()
-        ) compose.onNodeWithText("Agora não").performClick()
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        OndaStore.initialize(context)
         val before = JSONObject(OndaStore.settings.value.toString())
+        val vm = OndaViewModel(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+        val store = androidx.lifecycle.ViewModelStore().apply { put("settings", vm) }
         try {
             compose.runOnIdle { OndaStore.saveSettings(JSONObject(before.toString()).put("language", "pt-BR")) }
-            compose.onNodeWithTag("open-settings").performClick()
+            compose.setContent { MaterialTheme { SettingsWindow(vm) {} } }
             compose.onNodeWithTag("settings-search").performTextInput("notificacoes")
             compose.onAllNodesWithText("Configurações › Geral").assertCountEquals(2)
             val target = compose.onNodeWithTag("settings-result-Downloads-Controles na notificação")
             target.performScrollTo().assertIsDisplayed()
             target.performClick()
-            compose.onNodeWithText("Controles na notificação").performScrollTo().assertIsDisplayed()
+            compose.waitUntil(5000) { compose.onNodeWithText("Controles na notificação").isDisplayed() }
             compose.onNodeWithTag("settings-result-Downloads-Controles na notificação").assertDoesNotExist()
             for ((language, query) in listOf(
                 "pt-BR" to "notificacoes",
@@ -50,7 +50,10 @@ class SettingsNotificationSearchTest {
                 }
             )
         } finally {
-            compose.runOnIdle { OndaStore.saveSettings(before) }
+            compose.runOnIdle {
+                OndaStore.saveSettings(before)
+                store.clear()
+            }
         }
     }
 }

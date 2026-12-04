@@ -205,7 +205,7 @@ OndaScrollView {
         }
         Card {
             Layout.fillWidth: true
-            implicitHeight: bridge.stateValue(bridge.stateRevision, "results").length ? Math.min(282, resultList.contentHeight + 58) : 0
+            implicitHeight: resultList.count ? Math.min(282, resultList.contentHeight + 58) : 0
             visible: implicitHeight > 0
             clip: true
             Behavior on implicitHeight {
@@ -235,13 +235,15 @@ OndaScrollView {
             }
             OndaListView {
                 id: resultList
+                objectName: "playbackSearchResults"
                 anchors.fill: parent
                 anchors.margins: 6
                 anchors.topMargin: 56
                 clip: true
-                model: bridge.stateValue(bridge.stateRevision, "results")
+                model: bridge.playbackSearchResults
                 delegate: ItemDelegate {
-                    required property var modelData
+                    required property var entry
+                    readonly property var modelData: entry
                     required property int index
                     Component.onCompleted: workspace.invoke("request_card_details", {
                         model: "jukeboxSearch",

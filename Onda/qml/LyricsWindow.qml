@@ -100,6 +100,7 @@ Popup {
             }
         }
         OndaSlider {
+            showTimePreview: true
             id: lyricsTimeline
             objectName: "lyricsTimeline"
             property real previewPosition: 0

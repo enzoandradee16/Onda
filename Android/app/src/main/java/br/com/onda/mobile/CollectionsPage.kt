@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -25,7 +26,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable fun CollectionsPage(vm: OndaViewModel, onConnectSpotify: () -> Unit = {}) {
     val collection by vm.collection.collectAsStateWithLifecycle()
     var showCollectionDetails by remember { mutableStateOf(false) }
@@ -213,37 +214,66 @@ import org.json.JSONObject
             now
         )
     }
+    val activeTrackFilters = listOf(
+        Triple("Título", filter, { filter = "" }),
+        Triple("Artista", artistFilter, { artistFilter = "" }),
+        Triple("Álbum", albumFilter, { albumFilter = "" }),
+        Triple("Data de lançamento", releaseFilter, { releaseFilter = "" })
+    ).filter { (_, value, _) -> value.isNotBlank() }
+    val playbackEnabled = visible.isNotEmpty() && requestedFilters == settledFilters &&
+        (selected.isEmpty() || chosenTracks.isNotEmpty()) && !busy
+    val useInPlayback = {
+        vm.collectionToPlayback(if (selected.isEmpty()) visible else chosen())
+    }
     val collectionActions: @Composable () -> Unit = {
-        if (chosenTracks.isNotEmpty()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                UiText("${chosenTracks.size} selecionados", Modifier.weight(1f))
-                TextButton(onClick = { selected = emptySet() }) { UiText("Limpar seleção") }
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Button(
-                onClick = { vm.collectionToPlayback(if (selected.isEmpty()) visible else chosen()) },
-                enabled = visible.isNotEmpty() && requestedFilters == settledFilters &&
-                    (selected.isEmpty() || chosenTracks.isNotEmpty()) && !busy
-            ) { UiText("Usar em reprodução") }
-            var downloadActions by remember { mutableStateOf(false) }
-            Box {
-                IconButton(onClick = { downloadActions = true }, enabled = chosenTracks.isNotEmpty() && !adding) {
-                    OndaIcon("download", "Downloads", Modifier.size(22.dp))
-                }
-                DropdownMenu(downloadActions, { downloadActions = false }) {
-                    DropdownMenuItem(text = { UiText("Baixar agora") }, onClick = {
-                        downloadActions = false
-                        enqueue(true)
-                    })
-                    DropdownMenuItem(text = { UiText("Adicionar aos downloads") }, onClick = {
-                        downloadActions = false
-                        enqueue(false)
-                    })
+        Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
+            if (selected.isEmpty()) {
+                Button(
+                    onClick = useInPlayback,
+                    enabled = playbackEnabled,
+                    modifier = Modifier.fillMaxWidth()
+                ) { UiText("Usar em reprodução", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            } else {
+                var downloadsOpen by remember { mutableStateOf(false) }
+                Surface(
+                    modifier = Modifier.fillMaxSize().testTag("collection-selection-actions"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Row(Modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val label = translateUi("Selecionados", LocalUiLanguage.current)
+                        Text(
+                            "$label · ${chosenTracks.size}",
+                            Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        IconButton(onClick = useInPlayback, enabled = playbackEnabled) {
+                            OndaIcon("play", "Usar em reprodução", Modifier.size(22.dp))
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { downloadsOpen = true },
+                                enabled = chosenTracks.isNotEmpty() && !adding
+                            ) {
+                                OndaIcon("download", "Downloads", Modifier.size(22.dp))
+                            }
+                            DropdownMenu(downloadsOpen, { downloadsOpen = false }) {
+                                DropdownMenuItem(text = { UiText("Baixar agora") }, enabled = !adding && chosenTracks.isNotEmpty(), onClick = {
+                                    downloadsOpen = false
+                                    enqueue(true)
+                                })
+                                DropdownMenuItem(text = { UiText("Adicionar aos downloads") }, enabled = !adding && chosenTracks.isNotEmpty(), onClick = {
+                                    downloadsOpen = false
+                                    enqueue(false)
+                                })
+                            }
+                        }
+                        IconButton(onClick = { selected = emptySet() }) {
+                            OndaIcon("close", "Limpar seleção", Modifier.size(20.dp))
+                        }
+                    }
                 }
             }
         }
@@ -472,33 +502,33 @@ import org.json.JSONObject
                                 menu = true
                             }, enabled = !busy) { OndaIcon("more-vertical", "Mais ações") }
                             DropdownMenu(menu, { menu = false }) {
-                                DropdownMenuItem(text = { UiText("Baixar agora") }, onClick = {
+                                DropdownMenuItem(text = { UiText("Usar em reprodução") }, onClick = {
                                     menu = false
-                                    vm.openSpotifyPlaylist(row.optString("id"), options, "download")
-                                    libraryTab =
-                                        1
-                                    url = row.optString("source_url")
-                                })
-                                DropdownMenuItem(text = { UiText("Adicionar aos downloads") }, onClick = {
-                                    menu = false
-                                    vm.openSpotifyPlaylist(row.optString("id"), options, "add")
-                                    libraryTab =
-                                        1
-                                    url = row.optString("source_url")
+                                    vm.openSpotifyPlaylist(row.optString("id"), options, "playback")
                                 })
                             }
                         }
                     }
-                    Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        TextButton(enabled = !busy, onClick = {
+                    Button(
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
                             vm.openSpotifyPlaylist(row.optString("id"), options)
-                            libraryTab =
-                                1
+                            libraryTab = 1
                             url = row.optString("source_url")
-                        }) { UiText("Abrir coleção") }
-                        TextButton(enabled = !busy, onClick = {
-                            vm.openSpotifyPlaylist(row.optString("id"), options, "playback")
-                        }) { UiText("Usar em reprodução") }
+                        }
+                    ) { UiText("Abrir coleção") }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(enabled = !busy, modifier = Modifier.weight(1f), onClick = {
+                            vm.openSpotifyPlaylist(row.optString("id"), options, "download")
+                            libraryTab = 1
+                            url = row.optString("source_url")
+                        }) { UiText("Baixar agora") }
+                        OutlinedButton(enabled = !busy, modifier = Modifier.weight(1f), onClick = {
+                            vm.openSpotifyPlaylist(row.optString("id"), options, "add")
+                            libraryTab = 1
+                            url = row.optString("source_url")
+                        }) { UiText("Adicionar aos downloads") }
                     }
                 }
             }
@@ -729,10 +759,15 @@ import org.json.JSONObject
                         leadingIcon = { OndaIcon("search", modifier = Modifier.size(20.dp)) },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f).testTag("collection-title-filter"), singleLine = true)
-                    OutlinedButton(onClick = { showTrackFilters = !showTrackFilters }, shape = RoundedCornerShape(14.dp)) {
+                    OutlinedButton(
+                        onClick = { showTrackFilters = !showTrackFilters },
+                        modifier = Modifier.testTag("collection-track-filters"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
                         OndaIcon("collection-filters", modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         UiText("Filtros")
+                        if (activeTrackFilters.isNotEmpty()) Text(" · ${activeTrackFilters.size}")
                     }
                 }
                 if (showTrackFilters) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -765,26 +800,47 @@ import org.json.JSONObject
                         }
                     )
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    UiText(
-                        "${visible.size} de ${tracks.size}",
-                        Modifier.weight(1f),
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
+                    val language = LocalUiLanguage.current
+                    Text(
+                        translateUi("${visible.size} de ${tracks.size}", language) + " " +
+                            translateUi("faixas", language),
                         style = MaterialTheme.typography.bodySmall
                     )
-                    if (filter.isNotBlank() || artistFilter.isNotBlank() ||
-                        albumFilter.isNotBlank() || releaseFilter.isNotBlank()
-                    ) {
+                    if (activeTrackFilters.isNotEmpty()) {
                         TextButton(onClick = {
-                            filter = ""
-                            artistFilter = ""
-                            albumFilter = ""
-                            releaseFilter = ""
+                            activeTrackFilters.forEach { (_, _, clear) -> clear() }
                         }) { UiText("Limpar filtros") }
                     }
                     if (collection.cleanString("coverage_summary").isNotBlank() ||
                         collection.cleanString("note").isNotBlank() || referenceResult.isNotBlank()
                     ) {
                         TextButton(onClick = { showCollectionDetails = true }) { UiText("Ver detalhes") }
+                    }
+                }
+                if (!showTrackFilters && activeTrackFilters.isNotEmpty()) {
+                    val language = LocalUiLanguage.current
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        activeTrackFilters.forEach { (label, value, clear) ->
+                            InputChip(
+                                selected = false,
+                                onClick = clear,
+                                label = {
+                                    Text(
+                                        "${translateUi(label, language)}: $value",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                trailingIcon = {
+                                    OndaIcon("close", modifier = Modifier.size(16.dp))
+                                }
+                            )
+                        }
                     }
                 }
             }

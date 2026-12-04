@@ -1,10 +1,15 @@
 package br.com.onda.mobile
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,25 +20,144 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 
+@Composable internal fun CollapsiblePlaybackBar(
+    collapsed: Boolean,
+    onCollapsedChange: (Boolean) -> Unit,
+    content: @Composable () -> Unit
+) {
+    val onChange by rememberUpdatedState(onCollapsedChange)
+    val language = LocalUiLanguage.current
+    val openLabel = translateUi("Abrir reprodução", language)
+    val collapseLabel = translateUi("Recolher reprodução", language)
+    var dragging by remember(collapsed) { mutableStateOf(false) }
+    var dragOffset by remember(collapsed) { mutableFloatStateOf(0f) }
+    val offset by animateFloatAsState(
+        targetValue = if (dragging) dragOffset else 0f,
+        animationSpec = if (dragging || collapsed) snap() else tween(160),
+        label = "compactPlayerDrag"
+    )
+    Box(
+        Modifier.fillMaxWidth()
+            .animateContentSize(tween(180), alignment = Alignment.BottomCenter)
+            .pointerInput(collapsed) {
+                val threshold = if (collapsed) 12.dp.toPx() else 32.dp.toPx()
+                var distance = 0f
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        distance = 0f
+                        dragOffset = 0f
+                        dragging = true
+                    },
+                    onDragCancel = { dragging = false },
+                    onDragEnd = {
+                        dragging = false
+                        if (collapsed && distance <= -threshold) onChange(false)
+                        if (!collapsed && distance >= threshold) onChange(true)
+                    }
+                ) { change, amount ->
+                    change.consume()
+                    distance += amount
+                    if (!collapsed) dragOffset = distance.coerceIn(0f, size.height * .8f)
+                }
+            }
+    ) {
+        if (collapsed) {
+            Box(
+                Modifier.fillMaxWidth().height(36.dp)
+                    .clickable(role = Role.Button, onClickLabel = openLabel) { onChange(false) }
+                    .testTag("compact-player-handle"),
+                contentAlignment = Alignment.Center
+            ) { OndaIcon("up", "Abrir reprodução", Modifier.size(22.dp)) }
+        } else {
+            Box(Modifier.graphicsLayer { translationY = offset }.semantics {
+                customActions = listOf(CustomAccessibilityAction(collapseLabel) {
+                    onChange(true)
+                    true
+                })
+            }) { content() }
+        }
+    }
+}
+
+@Composable internal fun expandedPlaybackDrag(onDismiss: () -> Unit): Modifier {
+    val dismiss by rememberUpdatedState(onDismiss)
+    val threshold = with(LocalDensity.current) { 96.dp.toPx() }
+    var offset by remember { mutableFloatStateOf(0f) }
+    var height by remember { mutableIntStateOf(0) }
+    val connection = remember(threshold) {
+        object : NestedScrollConnection {
+            private fun drag(delta: Float): Offset {
+                val previous = offset
+                offset = (previous + delta).coerceIn(0f, height.toFloat())
+                return Offset(0f, offset - previous)
+            }
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+                if (source == NestedScrollSource.UserInput && offset > 0f) drag(available.y) else Offset.Zero
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+                if (source == NestedScrollSource.UserInput && available.y > 0f) drag(available.y) else Offset.Zero
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (offset == 0f) return Velocity.Zero
+                val shouldDismiss = offset >= threshold
+                animate(
+                    initialValue = offset,
+                    targetValue = if (shouldDismiss) height.toFloat() else 0f,
+                    animationSpec = tween(if (shouldDismiss) 220 else 180)
+                ) { value, _ -> offset = value }
+                if (shouldDismiss) dismiss()
+                return Velocity(0f, available.y)
+            }
+        }
+    }
+    return Modifier
+        .onSizeChanged { height = it.height }
+        .graphicsLayer { translationY = offset }
+        .nestedScroll(connection)
+}
+
+internal fun expandedPlaybackArtworkSize(width: Dp, height: Dp, fontScale: Float): Dp {
+    val controlsSpace = 360.dp + 120.dp * (fontScale - 1f).coerceAtLeast(0f)
+    return minOf(width, height * .46f, (height - controlsSpace).coerceAtLeast(64.dp))
+        .coerceAtLeast(0.dp)
+}
+
 /** One compact player across navigation; expanding never transfers audio between tabs. */
 @Composable internal fun AndroidPlaybackSurface(vm: OndaViewModel, queueIsVisible: Boolean = false) {
+    var collapsed by rememberSaveable { mutableStateOf(false) }
+    val onCollapsedChange: (Boolean) -> Unit = { collapsed = it }
     val remote by RemotePlaybackRuntime.presentationState.collectAsStateWithLifecycle()
     if (remote.connected) {
-        RemotePlaybackSurface(remote, vm, queueIsVisible)
+        RemotePlaybackSurface(remote, vm, queueIsVisible, collapsed, onCollapsedChange)
         return
     }
     val mode by vm.playbackMode.collectAsStateWithLifecycle()
@@ -155,120 +279,122 @@ import coil.compose.AsyncImage
             else Box(contentAlignment = Alignment.Center) { OndaIcon("album", modifier = Modifier.size(48.dp)) }
         }
     }
-    AlbumGlass(
-        artwork,
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).testTag("android-compact-player")
-    ) { glass ->
-        Column {
-            Row(
-                Modifier.fillMaxWidth().clickable {
-                    expandedJukebox = useJukebox
-                    expanded = true
-                }.testTag("compact-player-expand").padding(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                cover(Modifier.size(48.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Text(
-                        artist,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = glass.secondary
-                    )
-                }
-                LyricsButton(vm, source, {
-                    livePosition()
-                }, duration, ::seek, ::toggle, isPlaying = { playing }, title = title, artist = artist)
-                IconButton(
-                    onClick = ::openQueue,
-                    modifier = Modifier.testTag("compact-player-queue"),
-                    colors = IconButtonDefaults.iconButtonColors(
-                        contentColor = if (queueIsVisible) MaterialTheme.colorScheme.primary else glass.ink
-                    )
-                ) {
-                    OndaIcon("queue", if (queueIsVisible) "Fechar fila" else "Fila", Modifier.size(24.dp))
-                }
-                OutlinedIconButton(
-                    onClick = ::toggle,
-                    enabled = duration > 0,
-                    modifier = Modifier.testTag("compact-player-toggle"),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                    colors = IconButtonDefaults.outlinedIconButtonColors(
-                        contentColor = glass.ink,
-                        disabledContentColor = glass.ink.copy(alpha = if (glass.highContrast) 1f else .38f)
-                    )
-                ) {
-                    if (preparing) CircularProgressIndicator(
-                        Modifier.size(23.dp),
-                        strokeWidth = 2.dp,
-                        color = glass.ink
-                    )
-                    else OndaIcon(
-                        if (playing) "pause" else "play",
-                        if (playing) "Pausar" else "Reproduzir",
-                        Modifier.size(26.dp)
-                    )
-                }
-            }
-            PlaybackClock(vm.jukebox) { position ->
-                val buffered by vm.jukebox.streamBuffer.collectAsStateWithLifecycle()
+    CollapsiblePlaybackBar(collapsed, onCollapsedChange) {
+        AlbumGlass(
+            artwork,
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).testTag("android-compact-player")
+        ) { glass ->
+            Column {
                 Row(
-                    Modifier.fillMaxWidth().padding(
-                        horizontal = 10.dp,
-                        vertical = 3.dp
-                    ).testTag("compact-player-times"),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    Modifier.fillMaxWidth().clickable {
+                        expandedJukebox = useJukebox
+                        expanded = true
+                    }.testTag("compact-player-expand").padding(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        mediaClock(position.toLong()),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = glass.secondary
-                    )
-                    Text(
-                        mediaClock(duration.toLong()),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = glass.secondary
-                    )
+                    cover(Modifier.size(48.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            title,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            artist,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.secondary
+                        )
+                    }
+                    LyricsButton(vm, source, {
+                        livePosition()
+                    }, duration, ::seek, ::toggle, isPlaying = { playing }, title = title, artist = artist)
+                    IconButton(
+                        onClick = ::openQueue,
+                        modifier = Modifier.testTag("compact-player-queue"),
+                        colors = IconButtonDefaults.iconButtonColors(
+                            contentColor = if (queueIsVisible) MaterialTheme.colorScheme.primary else glass.ink
+                        )
+                    ) {
+                        OndaIcon("queue", if (queueIsVisible) "Fechar fila" else "Fila", Modifier.size(24.dp))
+                    }
+                    OutlinedIconButton(
+                        onClick = ::toggle,
+                        enabled = duration > 0,
+                        modifier = Modifier.testTag("compact-player-toggle"),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                        colors = IconButtonDefaults.outlinedIconButtonColors(
+                            contentColor = glass.ink,
+                            disabledContentColor = glass.ink.copy(alpha = if (glass.highContrast) 1f else .38f)
+                        )
+                    ) {
+                        if (preparing) CircularProgressIndicator(
+                            Modifier.size(23.dp),
+                            strokeWidth = 2.dp,
+                            color = glass.ink
+                        )
+                        else OndaIcon(
+                            if (playing) "pause" else "play",
+                            if (playing) "Pausar" else "Reproduzir",
+                            Modifier.size(26.dp)
+                        )
+                    }
                 }
-                Box(Modifier.fillMaxWidth().height(if (glass.highContrast) 3.dp else 2.dp)) {
-                    LinearProgressIndicator(
-                        progress = {
-                            if (duration >
-                                0
-                            ) (
-                                (
-                                    if (model?.has("_stream") ==
-                                        true
-                                    ) buffered.second else duration
-                                    ) / duration
-                                ).toFloat().coerceIn(0f, 1f) else 0f
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                        color = MaterialTheme.colorScheme.primary.copy(
-                            alpha = .35f
-                        ),
-                        trackColor = glass.ink.copy(alpha = if (glass.highContrast) .4f else .18f)
-                    )
-                    LinearProgressIndicator(
-                        progress = {
-                            if (duration >
-                                0
-                            ) (position / duration).toFloat().coerceIn(0f, 1f) else 0f
-                        },
-                        modifier = Modifier.fillMaxSize().testTag(
-                            "compact-player-progress"
-                        ),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = androidx.compose.ui.graphics.Color.Transparent
-                    )
+                PlaybackClock(vm.jukebox) { position ->
+                    val buffered by vm.jukebox.streamBuffer.collectAsStateWithLifecycle()
+                    Row(
+                        Modifier.fillMaxWidth().padding(
+                            horizontal = 10.dp,
+                            vertical = 3.dp
+                        ).testTag("compact-player-times"),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            mediaClock(position.toLong()),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = glass.secondary
+                        )
+                        Text(
+                            mediaClock(duration.toLong()),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = glass.secondary
+                        )
+                    }
+                    Box(Modifier.fillMaxWidth().height(if (glass.highContrast) 3.dp else 2.dp)) {
+                        LinearProgressIndicator(
+                            progress = {
+                                if (duration >
+                                    0
+                                ) (
+                                    (
+                                        if (model?.has("_stream") ==
+                                            true
+                                        ) buffered.second else duration
+                                        ) / duration
+                                    ).toFloat().coerceIn(0f, 1f) else 0f
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.primary.copy(
+                                alpha = .35f
+                            ),
+                            trackColor = glass.ink.copy(alpha = if (glass.highContrast) .4f else .18f)
+                        )
+                        LinearProgressIndicator(
+                            progress = {
+                                if (duration >
+                                    0
+                                ) (position / duration).toFloat().coerceIn(0f, 1f) else 0f
+                            },
+                            modifier = Modifier.fillMaxSize().testTag(
+                                "compact-player-progress"
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = androidx.compose.ui.graphics.Color.Transparent
+                        )
+                    }
                 }
             }
         }
@@ -313,14 +439,19 @@ import coil.compose.AsyncImage
                 1f to surface
             )
         }
-        Surface(Modifier.fillMaxSize().testTag("android-expanded-player"), color = surface) {
+        Surface(
+            Modifier.fillMaxSize().then(expandedPlaybackDrag { expanded = false }).testTag("android-expanded-player"),
+            color = surface
+        ) {
             BoxWithConstraints(
                 Modifier.fillMaxSize().background(background).onGloballyPositioned {
                     viewportHeight = it.size.height
                     viewportTop = it.positionInRoot().y
                 }.windowInsetsPadding(WindowInsets.safeDrawing)
             ) {
-                val artworkSize = (minOf(maxWidth * .89f, maxHeight * .46f) - 4.dp).coerceAtLeast(100.dp)
+                val artworkSize = expandedPlaybackArtworkSize(
+                    maxWidth * .89f - 4.dp, maxHeight, LocalDensity.current.fontScale
+                )
                 Column(
                     Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 24.dp, vertical = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -373,10 +504,12 @@ import coil.compose.AsyncImage
                         showBackdrop = true
                     )
                     Column {
-                        Text(title, style = MaterialTheme.typography.headlineSmall)
+                        Text(title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(
                             artist,
                             style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -402,6 +535,7 @@ import coil.compose.AsyncImage
                                     "expanded-player-timeline"
                                 ).a11yLabel("Posição na música"),
                                 slim = true,
+                                seekPreview = dragged,
                                 markedPoints = marks,
                                 onMarkedPointMoved = vm.jukebox::moveSectionPoint,
                                 markedRange = if (marks.size == 2) {
@@ -423,13 +557,14 @@ import coil.compose.AsyncImage
                                     ),
                                     style = MaterialTheme.typography.labelSmall
                                 )
-                                if (model != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     for (index in 0..1) {
                                         val marked = marks.getOrNull(index)?.let { it >= 0 } == true
                                         val label = if (index == 0) {
                                             if (marked) "Limpar início" else "Marcar início"
                                         } else if (marked) "Limpar fim" else "Marcar fim"
                                         IconButton(
+                                            enabled = duration > 0,
                                             onClick = {
                                                 if (index == 0) {
                                                     if (marked) vm.jukebox.clearSectionStart() else vm.jukebox.markSectionStart()

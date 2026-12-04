@@ -5,6 +5,7 @@ import QtQuick.Layouts
 Loader {
     id: page
     property string lastWorkspacePage: "catalog"
+    property real catalogScrollOffset: 0
     readonly property string current: workspace.currentPage
     property bool opened: current !== "jukebox"
     onCurrentChanged: {
@@ -19,7 +20,11 @@ Loader {
     asynchronous: false
     Component {
         id: library
-        LibraryView { mode: page.activeWorkspacePage }
+        LibraryView {
+            mode: page.activeWorkspacePage
+            catalogScrollOffset: page.catalogScrollOffset
+            onCatalogScrolled: position => page.catalogScrollOffset = position
+        }
     }
     Component {
         id: downloads

@@ -219,79 +219,118 @@ OndaScrollView {
             active: page.mode === "images"
             visible: active
             Layout.fillWidth: true
-            sourceComponent: ColumnLayout {
-                spacing: Math.round(14*bridge.spacing)
-                RowLayout { Layout.fillWidth: true; spacing: Math.round(10*bridge.spacing)
-                    OptionField { Layout.fillWidth: true; settings: true; field: ({key:"image_format",label:"Formato",kind:"select",choices:["Original","JPG","PNG","WebP","SVG"]}) }
-                    OptionField { Layout.fillWidth: true; settings: true; field: ({key:"image_size",label:"Tamanho máximo",kind:"select",choices:["Original","Até 1920 × 1080","Até 1280 × 720","Até 1080 × 1080","Personalizado"]}) }
-                    OptionField { visible: workspace.preferences.image_size === "Personalizado"; settings: true; field: ({key:"image_width",label:"Largura",kind:"text"}) }
-                    OptionField { visible: workspace.preferences.image_size === "Personalizado"; settings: true; field: ({key:"image_height",label:"Altura",kind:"text"}) }
-                }
-                Flow {
-                    objectName:"imageGeometryControls"
-                    Layout.fillWidth:true;spacing:Math.round(16*bridge.spacing)
-                    OndaSwitch { text:bridge.translate("Manter proporção");checked:workspace.preferences.image_keep_ratio;onToggled:workspace.setSetting("image_keep_ratio",checked) }
-                    RowLayout {spacing:10
-                        Label {text:bridge.translate("Recorte central");color:bridge.palette.muted}
-                        ChoiceBox {model:["Original","1:1","4:3","16:9","9:16"];currentIndex:model.indexOf(workspace.preferences.image_crop || "Original");onActivated:workspace.setSetting("image_crop",currentText)}
-                    }
-                    ActionButton {text:bridge.translate("Girar 90°");onClicked:workspace.setSetting("image_rotation",((workspace.preferences.image_rotation || 0)+90)%360)}
-                }
-                Flow {
-                    objectName:"imageBackgroundControls"
-                    Layout.fillWidth:true;spacing:Math.round(16*bridge.spacing)
-                    OndaSwitch {objectName:"imageRemoveBackground";text:bridge.translate("Remover fundo");checked:!!workspace.preferences.image_remove_background;onToggled:workspace.setSetting("image_remove_background",checked)}
-                    RowLayout {spacing:10
-                        Label {text:bridge.translate("Fundo");color:bridge.palette.muted}
-                        ChoiceBox {property var keys:["transparent","color","image"];model:[bridge.translate("Transparente"),bridge.translate("Cor sólida"),bridge.translate("Outra imagem")];currentIndex:keys.indexOf(workspace.preferences.image_background || "transparent");onActivated:workspace.setSetting("image_background",keys[index])}
-                    }
-                    ActionButton {
-                        objectName:"imageBackgroundColorButton"
-                        visible:workspace.preferences.image_background==="color"
-                        text:bridge.translate("Cor do fundo")
-                        implicitWidth:imageColorContent.implicitWidth+32
-                        leftPadding:16;rightPadding:16
-                        contentItem:RowLayout {
-                            id:imageColorContent
-                            spacing:8
-                            Rectangle {implicitWidth:22;implicitHeight:22;radius:4;color:workspace.preferences.image_background_color || "#FFFFFF";border.color:bridge.palette.line}
-                            Label {text:bridge.translate("Cor do fundo");color:bridge.palette.text;font.pixelSize:Math.round(14*bridge.fontScale);font.weight:Font.Medium}
+            sourceComponent: GridLayout {
+                id: imagePanels
+                readonly property bool twoColumns: width >= Math.round(860 * bridge.fontScale)
+                columns: twoColumns ? 2 : 1
+                columnSpacing: Math.round(16 * bridge.spacing)
+                rowSpacing: Math.round(14 * bridge.spacing)
+
+                Card {
+                    objectName: "imagePreviewPanel"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: imagePanels.twoColumns ? 560 : 1
+                    Layout.alignment: Qt.AlignTop
+                    implicitHeight: previewContents.implicitHeight + 24
+
+                    ColumnLayout {
+                        id: previewContents
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: 8
+                        EmptyState { Layout.fillWidth: true; Layout.preferredHeight: 220; visible: !workspace.optionValue(workspace.optionsRevision,"imagePreview") && (!workspace.optionValue(workspace.optionsRevision,"imageGalleryEmbedded") || !page.inlineImages.length); heading: bridge.translate((workspace.activityValue(workspace.statusRevision,"busy").indexOf("image_preview")>=0 || workspace.activityValue(workspace.statusRevision,"busy").indexOf("image_gallery_manifest")>=0 || workspace.activityValue(workspace.statusRevision,"busy").indexOf("image_gallery_thumbnail")>=0) ? "Carregando imagem…" : "Sua imagem aparecerá aqui"); description: bridge.translate("Escolha um arquivo ou cole um link. A prévia será atualizada automaticamente.") }
+                        Image { objectName:"inlineImagePreview"; visible: !!workspace.optionValue(workspace.optionsRevision,"imagePreview") || (workspace.optionValue(workspace.optionsRevision,"imageGalleryEmbedded") && page.inlineImages.length>0); source: page.showOriginalImage ? workspace.optionValue(workspace.optionsRevision,"imageOriginalPreview") : workspace.optionValue(workspace.optionsRevision,"imagePreview"); Layout.fillWidth: true; Layout.preferredHeight: imagePanels.twoColumns ? Math.max(360, Math.min(600, page.availableHeight - 140)) : 360; fillMode: Image.PreserveAspectFit; horizontalAlignment:Image.AlignHCenter;verticalAlignment:Image.AlignVCenter;asynchronous: true; cache: false
+                            focus: false
+                            BusyIndicator {anchors.centerIn:parent;running:workspace.optionValue(workspace.optionsRevision,"imageGalleryEmbedded") && !workspace.optionValue(workspace.optionsRevision,"imagePreview") && !page.inlineImage.error;visible:running}
+                            Keys.onLeftPressed:page.navigateImage(-1)
+                            Keys.onRightPressed:page.navigateImage(1)
+                            MouseArea {
+                                anchors.fill:parent;property real startX:0;property real startY:0
+                                onPressed:function(mouse){parent.forceActiveFocus();startX=mouse.x;startY=mouse.y}
+                                onReleased:function(mouse){var dx=mouse.x-startX,dy=mouse.y-startY;if(Math.abs(dx)>=48 && Math.abs(dx)>Math.abs(dy))page.navigateImage(dx<0 ? 1 : -1)}
+                            }
                         }
-                        onClicked:imageBackgroundColorPicker.open()
-                    }
-                    OndaTextField {visible:workspace.preferences.image_background==="color";width:130;text:workspace.preferences.image_background_color || "#ffffff";placeholderText:"#RRGGBB";onEditingFinished:workspace.setSetting("image_background_color",text)}
-                    ActionButton {visible:workspace.preferences.image_background==="image";text:bridge.translate("Escolher fundo");onClicked:workspace.invoke("image_background_pick",{})}
-                    ActionButton {text:bridge.translate(page.showOriginalImage ? "Mostrar resultado" : "Mostrar original");enabled:!!workspace.optionValue(workspace.optionsRevision,"imageOriginalPreview");onClicked:page.showOriginalImage=!page.showOriginalImage}
-                }
-                Label {text:bridge.translate("Processamento local. No primeiro uso, baixa um recurso de aproximadamente 5 MB. A transparência é salva em PNG, WebP ou SVG.");color:bridge.palette.muted;Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                TaskButton { primary: true; idleText: bridge.translate("Exportar / baixar"); operation: "image_export"; taskNames: ["image_export"] }
-                Label {
-                    objectName: "imageInformation"
-                    readonly property var original: (workspace.optionValue(workspace.optionsRevision,"imageInfo") || {}).source || ({})
-                    readonly property var output: (workspace.optionValue(workspace.optionsRevision,"imageInfo") || {}).output || ({})
-                    function summary(info) { return info.width+" × "+info.height+" px · "+info.format }
-                    visible: !!original.width || !!output.width
-                    Layout.fillWidth: true; wrapMode: Text.Wrap; color: bridge.palette.muted
-                    text: (original.width ? bridge.translate("Original")+": "+summary(original) : "")+(output.width ? "\n"+bridge.translate("Resultado")+": "+summary(output) : "")
-                }
-                EmptyState { Layout.fillWidth: true; Layout.preferredHeight: 220; visible: !workspace.optionValue(workspace.optionsRevision,"imagePreview") && (!workspace.optionValue(workspace.optionsRevision,"imageGalleryEmbedded") || !page.inlineImages.length); heading: bridge.translate((workspace.activityValue(workspace.statusRevision,"busy").indexOf("image_preview")>=0 || workspace.activityValue(workspace.statusRevision,"busy").indexOf("image_gallery_manifest")>=0 || workspace.activityValue(workspace.statusRevision,"busy").indexOf("image_gallery_thumbnail")>=0) ? "Carregando imagem…" : "Sua imagem aparecerá aqui"); description: bridge.translate("Escolha um arquivo ou cole um link. A prévia será atualizada automaticamente.") }
-                Image { objectName:"inlineImagePreview"; visible: !!workspace.optionValue(workspace.optionsRevision,"imagePreview") || (workspace.optionValue(workspace.optionsRevision,"imageGalleryEmbedded") && page.inlineImages.length>0); source: page.showOriginalImage ? workspace.optionValue(workspace.optionsRevision,"imageOriginalPreview") : workspace.optionValue(workspace.optionsRevision,"imagePreview"); Layout.fillWidth: true; Layout.preferredHeight: 360; fillMode: Image.PreserveAspectFit; horizontalAlignment:Image.AlignHCenter;verticalAlignment:Image.AlignVCenter;asynchronous: true; cache: false
-                    focus: false
-                    BusyIndicator {anchors.centerIn:parent;running:workspace.optionValue(workspace.optionsRevision,"imageGalleryEmbedded") && !workspace.optionValue(workspace.optionsRevision,"imagePreview") && !page.inlineImage.error;visible:running}
-                    Keys.onLeftPressed:page.navigateImage(-1)
-                    Keys.onRightPressed:page.navigateImage(1)
-                    MouseArea {
-                        anchors.fill:parent;property real startX:0;property real startY:0
-                        onPressed:function(mouse){parent.forceActiveFocus();startX=mouse.x;startY=mouse.y}
-                        onReleased:function(mouse){var dx=mouse.x-startX,dy=mouse.y-startY;if(Math.abs(dx)>=48 && Math.abs(dx)>Math.abs(dy))page.navigateImage(dx<0 ? 1 : -1)}
+                        Label {visible:!!page.inlineImage.error;Layout.fillWidth:true;wrapMode:Text.Wrap;color:bridge.palette.error;text:page.inlineImage.error ? bridge.translateError(page.inlineImage.error) : ""}
+                        ActionButton {visible:!!page.inlineImage.error;text:bridge.translate("Tentar novamente");onClicked:workspace.invoke("image_gallery_retry",{})}
+                        RowLayout {visible:page.inlineImages.length>1;Layout.alignment:Qt.AlignHCenter;spacing:12
+                            ActionButton {text:"‹";Accessible.name:bridge.translate("Anterior");enabled:page.inlineImageIndex>0;onClicked:page.navigateImage(-1)}
+                            Label {text:(page.inlineImageIndex+1)+" / "+page.inlineImages.length;color:bridge.palette.muted}
+                            ActionButton {text:"›";Accessible.name:bridge.translate("Próxima");enabled:page.inlineImageIndex+1<page.inlineImages.length;onClicked:page.navigateImage(1)}
+                        }
+                        ActionButton {text:bridge.translate(page.showOriginalImage ? "Mostrar resultado" : "Mostrar original");enabled:!!workspace.optionValue(workspace.optionsRevision,"imageOriginalPreview");onClicked:page.showOriginalImage=!page.showOriginalImage}
+                        Label {
+                            objectName: "imageInformation"
+                            readonly property var original: (workspace.optionValue(workspace.optionsRevision,"imageInfo") || {}).source || ({})
+                            readonly property var output: (workspace.optionValue(workspace.optionsRevision,"imageInfo") || {}).output || ({})
+                            function summary(info) { return info.width+" × "+info.height+" px · "+info.format }
+                            visible: !!original.width || !!output.width
+                            Layout.fillWidth: true; wrapMode: Text.Wrap; color: bridge.palette.muted
+                            text: (original.width ? bridge.translate("Original")+": "+summary(original) : "")+(output.width ? "\n"+bridge.translate("Resultado")+": "+summary(output) : "")
+                        }
                     }
                 }
-                Label {visible:!!page.inlineImage.error;Layout.fillWidth:true;wrapMode:Text.Wrap;color:bridge.palette.error;text:page.inlineImage.error ? bridge.translateError(page.inlineImage.error) : ""}
-                ActionButton {visible:!!page.inlineImage.error;text:bridge.translate("Tentar novamente");onClicked:workspace.invoke("image_gallery_retry",{})}
-                RowLayout {visible:page.inlineImages.length>1;Layout.alignment:Qt.AlignHCenter;spacing:12
-                    ActionButton {text:"‹";Accessible.name:bridge.translate("Anterior");enabled:page.inlineImageIndex>0;onClicked:page.navigateImage(-1)}
-                    Label {text:(page.inlineImageIndex+1)+" / "+page.inlineImages.length;color:bridge.palette.muted}
-                    ActionButton {text:"›";Accessible.name:bridge.translate("Próxima");enabled:page.inlineImageIndex+1<page.inlineImages.length;onClicked:page.navigateImage(1)}
+                Card {
+                    objectName: "imageOptionsPanel"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: imagePanels.twoColumns ? 440 : 1
+                    Layout.alignment: Qt.AlignTop
+                    implicitHeight: optionContents.implicitHeight + 24
+
+                    ColumnLayout {
+                        id: optionContents
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        spacing: Math.round(14 * bridge.spacing)
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: imagePanels.twoColumns ? 1 : 2
+                            columnSpacing: Math.round(10 * bridge.spacing)
+                            rowSpacing: 8
+                            OptionField { Layout.fillWidth: true; settings: true; field: ({key:"image_format",label:"Formato",kind:"select",choices:["Original","JPG","PNG","WebP","SVG"]}) }
+                            OptionField { Layout.fillWidth: true; settings: true; field: ({key:"image_size",label:"Tamanho máximo",kind:"select",choices:["Original","Até 1920 × 1080","Até 1280 × 720","Até 1080 × 1080","Personalizado"]}) }
+                            OptionField { Layout.fillWidth: true; visible: workspace.preferences.image_size === "Personalizado"; settings: true; field: ({key:"image_width",label:"Largura",kind:"text"}) }
+                            OptionField { Layout.fillWidth: true; visible: workspace.preferences.image_size === "Personalizado"; settings: true; field: ({key:"image_height",label:"Altura",kind:"text"}) }
+                        }
+                        Flow {
+                            objectName:"imageGeometryControls"
+                            Layout.fillWidth:true;spacing:Math.round(16*bridge.spacing)
+                            OndaSwitch { text:bridge.translate("Manter proporção");checked:workspace.preferences.image_keep_ratio;onToggled:workspace.setSetting("image_keep_ratio",checked) }
+                            RowLayout {spacing:10
+                                Label {text:bridge.translate("Recorte central");color:bridge.palette.muted}
+                                ChoiceBox {model:["Original","1:1","4:3","16:9","9:16"];currentIndex:model.indexOf(workspace.preferences.image_crop || "Original");onActivated:workspace.setSetting("image_crop",currentText)}
+                            }
+                            ActionButton {text:bridge.translate("Girar 90°");onClicked:workspace.setSetting("image_rotation",((workspace.preferences.image_rotation || 0)+90)%360)}
+                        }
+                        Flow {
+                            objectName:"imageBackgroundControls"
+                            Layout.fillWidth:true;spacing:Math.round(16*bridge.spacing)
+                            OndaSwitch {objectName:"imageRemoveBackground";text:bridge.translate("Remover fundo");checked:!!workspace.preferences.image_remove_background;onToggled:workspace.setSetting("image_remove_background",checked)}
+                            RowLayout {spacing:10
+                                Label {text:bridge.translate("Fundo");color:bridge.palette.muted}
+                                ChoiceBox {property var keys:["transparent","color","image"];model:[bridge.translate("Transparente"),bridge.translate("Cor sólida"),bridge.translate("Outra imagem")];currentIndex:keys.indexOf(workspace.preferences.image_background || "transparent");onActivated:workspace.setSetting("image_background",keys[index])}
+                            }
+                            ActionButton {
+                                objectName:"imageBackgroundColorButton"
+                                visible:workspace.preferences.image_background==="color"
+                                text:bridge.translate("Cor do fundo")
+                                implicitWidth:imageColorContent.implicitWidth+32
+                                leftPadding:16;rightPadding:16
+                                contentItem:RowLayout {
+                                    id:imageColorContent
+                                    spacing:8
+                                    Rectangle {implicitWidth:22;implicitHeight:22;radius:4;color:workspace.preferences.image_background_color || "#FFFFFF";border.color:bridge.palette.line}
+                                    Label {text:bridge.translate("Cor do fundo");color:bridge.palette.text;font.pixelSize:Math.round(14*bridge.fontScale);font.weight:Font.Medium}
+                                }
+                                onClicked:imageBackgroundColorPicker.open()
+                            }
+                            OndaTextField {visible:workspace.preferences.image_background==="color";width:130;text:workspace.preferences.image_background_color || "#ffffff";placeholderText:"#RRGGBB";onEditingFinished:workspace.setSetting("image_background_color",text)}
+                            ActionButton {visible:workspace.preferences.image_background==="image";text:bridge.translate("Escolher fundo");onClicked:workspace.invoke("image_background_pick",{})}
+                        }
+                        Label {text:bridge.translate("Processamento local. No primeiro uso, baixa um recurso de aproximadamente 5 MB. A transparência é salva em PNG, WebP ou SVG.");color:bridge.palette.muted;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                        TaskButton { Layout.fillWidth: imagePanels.twoColumns; primary: true; idleText: bridge.translate("Exportar / baixar"); operation: "image_export"; taskNames: ["image_export"] }
+                    }
                 }
             }
         }

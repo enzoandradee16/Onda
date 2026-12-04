@@ -20,6 +20,7 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -184,6 +185,7 @@ fun OndaApp(vm: OndaViewModel) {
     val settings by OndaStore.settings.collectAsStateWithLifecycle()
     val question by OndaStore.question.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val catalogSearching by vm.catalogSearching.collectAsStateWithLifecycle()
     val tools by MobileEngine.toolsState.collectAsStateWithLifecycle()
     val notice by vm.dialogNotice.collectAsStateWithLifecycle()
     val status by vm.status.collectAsStateWithLifecycle()
@@ -408,7 +410,8 @@ fun OndaApp(vm: OndaViewModel) {
             }
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
-                if (busy && !tools.running) LinearProgressIndicator(Modifier.fillMaxWidth())
+                val inlineSearch = catalogSearching && tab == "Pesquisar" && !showSettings && !playbackQueueOpen
+                if (busy && !tools.running && !inlineSearch) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (tools.running) ToolCard(
                     Modifier.padding(
                         horizontal = LayoutSpacing.inset,
@@ -428,7 +431,7 @@ fun OndaApp(vm: OndaViewModel) {
                 }
                 TopStatusNotice(
                     status,
-                    statusVisible && !(busy && status.trim().startsWith("Preparando", ignoreCase = true)),
+                    statusVisible && !inlineSearch && !(busy && status.trim().startsWith("Preparando", ignoreCase = true)),
                     busy,
                     settings.optBoolean("notice_animation", true),
                     onCancel = {
@@ -660,8 +663,8 @@ fun tabLabel(tab: String) = when (tab) {
     ) "Português (Brasil)" else if (value ==
         "es"
     ) "Español" else if (value == "en") "English" else translateUi(value, LocalUiLanguage.current)
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(LayoutSpacing.text)) {
-        if (label.isNotBlank()) UiText(label, style = MaterialTheme.typography.labelMedium)
+    Column(settingsSearchModifier(label, modifier), verticalArrangement = Arrangement.spacedBy(LayoutSpacing.text)) {
+        if (label.isNotBlank()) Text(translateUi(label, LocalUiLanguage.current), style = MaterialTheme.typography.labelMedium)
         Box {
             OutlinedButton(
                 onClick = {
@@ -814,6 +817,8 @@ val modes = linkedMapOf(
     val running by OndaStore.running.collectAsStateWithLifecycle()
     val results = vm.searchResults.collectAsStateWithLifecycle().value
     val trackKeys = remember(results) { stableTrackKeys(results) }
+    val listState = rememberLazyListState()
+    val searching by vm.catalogSearching.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var provider by rememberSaveable { mutableStateOf("Deezer") }
     var showSearchFilters by rememberSaveable { mutableStateOf(false) }
@@ -936,11 +941,12 @@ val modes = linkedMapOf(
         }
     }
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = LayoutSpacing.inset),
+        Modifier.fillMaxSize().padding(horizontal = LayoutSpacing.inset).testTag("catalog-search-list"),
+        state = listState,
         verticalArrangement = Arrangement.spacedBy(LayoutSpacing.controls)
     ) {
-        item { PageTitle("Pesquisar músicas", "") }
-        item {
+        item("search-heading") { PageTitle("Pesquisar músicas", "") }
+        item("search-query") {
             OutlinedTextField(
                 query, {
                     query = it
@@ -970,7 +976,7 @@ val modes = linkedMapOf(
                 }
             )
         }
-        item {
+        item("search-controls") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     Modifier.weight(1f).horizontalScroll(rememberScrollState()),
@@ -1029,12 +1035,23 @@ val modes = linkedMapOf(
                 }
             }
         }
-        if (results.isNotEmpty()) item {
-            UiText("Resultados", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        if (results.isNotEmpty() || searching) item("search-results-heading") {
+            Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
+                UiText(
+                    if (searching) "Pesquisando músicas…" else "Resultados",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                if (searching) CircularProgressIndicator(
+                    Modifier.size(20.dp).testTag("catalog-search-loading"), strokeWidth = 2.dp
+                )
+            }
         }
         if (provider == "Spotify" && !spotifyConnected &&
             !(settings.optString("spotify_client_id").isNotBlank() && spotifySecretConfigured)
-        ) item {
+        ) item("search-spotify-setup") {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(LayoutSpacing.controls),
@@ -1050,14 +1067,14 @@ val modes = linkedMapOf(
                 )
             }
         }
-        if (searchQueue.isNotEmpty()) item {
+        if (searchQueue.isNotEmpty()) item("search-queue") {
             TextButton(onClick = { vm.queueNavigation.value = true }) { UiText("Ver downloads") }
         }
-        if (results.isEmpty()) item {
+        if (results.isEmpty() && !searching) item("search-empty") {
             UiText("Sua biblioteca começa com uma busca", fontWeight = FontWeight.Bold)
             UiText("Encontre a música e escolha a versão que você quer.", style = MaterialTheme.typography.bodySmall)
         }
-        if (comparison.size == 1) item { UiText("Selecione outro resultado para comparar.") }
+        if (comparison.size == 1) item("search-compare") { UiText("Selecione outro resultado para comparar.") }
         items(results.size, key = {
             "search-result:" + trackKeys[it]
         }, contentType = { "search_track" }) { trackIndex ->
@@ -1075,7 +1092,7 @@ val modes = linkedMapOf(
                 else comparison = (comparison + record).takeLast(2)
             })
         }
-        item { Spacer(Modifier.height(LayoutSpacing.controls)) }
+        item("search-bottom") { Spacer(Modifier.height(LayoutSpacing.controls)) }
     }
 }
 internal fun displayReleaseDate(value: String): String {
@@ -1291,16 +1308,16 @@ internal fun displayReleaseDate(value: String): String {
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(LayoutSpacing.controls)) {
-                OutlinedButton(onClick = {
-                    add(false)
-                }, enabled = link.isNotBlank() && !adding, modifier = Modifier.testTag("links-add")) {
-                    UiText("Adicionar aos downloads")
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(LayoutSpacing.controls)) {
                 Button(onClick = {
                     add(true)
-                }, enabled = link.isNotBlank() && !adding, modifier = Modifier.testTag("links-download")) {
+                }, enabled = link.isNotBlank() && !adding, modifier = Modifier.fillMaxWidth().testTag("links-download")) {
                     UiText("Baixar agora")
+                }
+                OutlinedButton(onClick = {
+                    add(false)
+                }, enabled = link.isNotBlank() && !adding, modifier = Modifier.fillMaxWidth().testTag("links-add")) {
+                    UiText("Adicionar aos downloads")
                 }
             }
         }

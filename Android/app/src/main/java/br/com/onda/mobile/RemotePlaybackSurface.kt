@@ -56,7 +56,13 @@ import kotlinx.coroutines.delay
 }
 
 /** Replaces the same compact surface while its source is the paired computer. */
-@Composable internal fun RemotePlaybackSurface(state: RemotePlaybackState, vm: OndaViewModel, queueIsVisible: Boolean) {
+@Composable internal fun RemotePlaybackSurface(
+    state: RemotePlaybackState,
+    vm: OndaViewModel,
+    queueIsVisible: Boolean,
+    collapsed: Boolean,
+    onCollapsedChange: (Boolean) -> Unit
+) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var queue by rememberSaveable { mutableStateOf(false) }
     var devices by remember { mutableStateOf(false) }
@@ -68,80 +74,85 @@ import kotlinx.coroutines.delay
             RemotePlaybackRuntime.expandedRequested.value = false
         }
     }
-    AlbumGlass(
-        state.artwork,
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).testTag("remote-compact-player")
-    ) { glass ->
-        Column {
-            Row(
-                Modifier.fillMaxWidth().clickable {
-                    expanded = true
-                }.padding(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                RemoteCover(state, Modifier.size(48.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        state.title.ifBlank {
-                            "ONDA PC"
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    Text(
-                        state.artist,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = glass.secondary
-                    )
-                    Row(
-                        Modifier.clickable {
-                            devices = true
-                        },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        OndaIcon(
-                            "devices",
-                            "Dispositivos",
-                            Modifier.size(12.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+    CollapsiblePlaybackBar(collapsed, onCollapsedChange) {
+        AlbumGlass(
+            state.artwork,
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).testTag("remote-compact-player")
+        ) { glass ->
+            Column {
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        expanded = true
+                    }.padding(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RemoteCover(state, Modifier.size(48.dp))
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            if (state.online) state.deviceName else translateUi("Computador desconectado"),
+                            state.title.ifBlank {
+                                "ONDA PC"
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            state.artist,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.secondary
+                        )
+                        Row(
+                            Modifier.clickable {
+                                devices = true
+                            },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            OndaIcon(
+                                "devices",
+                                "Dispositivos",
+                                Modifier.size(12.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                if (state.online) state.deviceName else translateUi("Computador desconectado"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    IconButton(onClick = {
+                        vm.playbackQueueOpen.value = !queueIsVisible
+                    }) { OndaIcon("queue", "Fila", Modifier.size(24.dp)) }
+                    OutlinedIconButton(
+                        onClick = RemotePlaybackRuntime::toggle,
+                        enabled = state.online && state.ready,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                    ) {
+                        if (state.busy) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        else OndaIcon(
+                            if (state.playing) "pause" else "play",
+                            if (state.playing) "Pausar" else "Reproduzir",
+                            Modifier.size(26.dp)
                         )
                     }
                 }
-                IconButton(onClick = {
-                    vm.playbackQueueOpen.value = !queueIsVisible
-                }) { OndaIcon("queue", "Fila", Modifier.size(24.dp)) }
-                OutlinedIconButton(
-                    onClick = RemotePlaybackRuntime::toggle,
-                    enabled = state.online && state.ready,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-                ) {
-                    if (state.busy) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                    else OndaIcon(
-                        if (state.playing) "pause" else "play",
-                        if (state.playing) "Pausar" else "Reproduzir",
-                        Modifier.size(26.dp)
-                    )
-                }
+                RemoteCompactClock(glass)
             }
-            RemoteCompactClock(glass)
         }
     }
     if (expanded) Dialog(onDismissRequest = {
         expanded = false
     }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Surface(
+            Modifier.fillMaxSize().then(expandedPlaybackDrag { expanded = false }),
+            color = MaterialTheme.colorScheme.surface
+        ) {
             RemotePlayerContent(state, vm, onCollapse = {
                 expanded = false
             }, onQueue = { queue = true }, onAdjustments = {
@@ -182,7 +193,9 @@ import kotlinx.coroutines.delay
     var devices by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val coverSize = minOf(maxWidth - 48.dp, maxHeight * .46f).coerceAtLeast(100.dp)
+        val coverSize = expandedPlaybackArtworkSize(
+            maxWidth - 48.dp, maxHeight, androidx.compose.ui.platform.LocalDensity.current.fontScale
+        )
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -282,7 +295,8 @@ import kotlinx.coroutines.delay
                 dragged = null
             },
             modifier = Modifier.fillMaxWidth().testTag("remote-player-timeline").a11yLabel("Posição na música"),
-            slim = true
+            slim = true,
+            seekPreview = dragged
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             UiText(mediaClock((dragged?.toDouble() ?: position).toLong()), style = MaterialTheme.typography.labelSmall)
