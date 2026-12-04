@@ -36,6 +36,27 @@ Controles de iniciar, repetir, reordenar e limpar só atuam na aba Downloads e n
 
 A referência interna está disponível em português, inglês e espanhol. Não é necessário recompilar ou instalar o Android para usar estes atalhos exclusivos do PC.
 
+## Edição de metadados em lote
+
+Na lista de arquivos, clicar em uma música apenas a foca e libera sua edição. Havendo músicas marcadas, o formulário edita esse conjunto.
+
+| Controle | Ação |
+| --- | --- |
+| Ctrl+clique | Marcar ou desmarcar uma música mantendo as demais |
+| Shift+clique | Marcar o intervalo a partir da última música focada |
+| Ctrl+Shift+clique | Acrescentar um intervalo à seleção |
+| ↑ / ↓, Home / End | Focar a música anterior, próxima, primeira ou última |
+| Shift+↑ / Shift+↓, Shift+Home / Shift+End | Estender ou reduzir o intervalo marcado |
+| Ctrl+Shift com as teclas de navegação | Acrescentar um intervalo mantendo as marcações anteriores |
+| Espaço | Marcar ou desmarcar a música em foco |
+| Ctrl+A | Marcar todos os arquivos visíveis, respeitando o filtro |
+| Esc | Limpar as marcações e manter o foco |
+| F2 | Renomear a música em foco |
+| F4 | Reproduzir ou parar a música em foco |
+| Ctrl+C / Ctrl+V | Copiar ou colar tags da música em foco |
+
+Os atalhos de seleção atuam com a lista focada. Nos campos de edição, os atalhos de texto continuam funcionando. Intervalos seguem a ordem filtrada e não marcam arquivos com erro de leitura.
+
 Ctrl + ↑ / Ctrl + ↓: rolar a página atual para cima ou para baixo, uma tela por vez.
 
 Ctrl + A: selecionar todos os itens em Downloads, Histórico ou Coleção. Em campos de edição, mantém a seleção de texto.

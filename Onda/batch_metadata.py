@@ -38,7 +38,7 @@ def edit_batch(config, emit=lambda *args, **kwargs: None, *, cancelled=lambda: F
         and not config.get('cover_url')
         and not config.get('tag_transfer')
         and not config.get('tag_transfer_path')
-        and not any(entry.get('changes') or entry.get('cover_url') for entry in entries)
+        and not any(entry.get('changes') or entry.get('cover_url') or 'batch_artwork' in entry for entry in entries)
     ):
         raise ValueError('Selecione pelo menos um campo ou uma capa para aplicar.')
     results, errors, seen = [], [], set()
@@ -57,6 +57,7 @@ def edit_batch(config, emit=lambda *args, **kwargs: None, *, cancelled=lambda: F
             and not cover_url
             and not config.get('tag_transfer')
             and not config.get('tag_transfer_path')
+            and 'batch_artwork' not in entry
         ):
             continue
         emit('stage', message=f'Editando arquivo {index + 1} de {len(entries)}')
@@ -73,6 +74,8 @@ def edit_batch(config, emit=lambda *args, **kwargs: None, *, cancelled=lambda: F
             )
             if config.get('_android_batch'):
                 options['overwrite_original'] = False
+            if 'batch_artwork' in entry:
+                options['batch_artwork'] = entry['batch_artwork']
             result = edit_copy(options, emit, cancelled=cancelled)
             if config.get('_android_batch'):
                 if config.get('overwrite_original'):

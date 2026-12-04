@@ -139,8 +139,19 @@ def preview(config, cancelled=lambda: False):
         ):
             image = transfer['artwork'][0]
             cover = 'data:' + image['mime'] + ';base64,' + image['data']
+        explicit_artwork = 'batch_artwork' in row
+        if explicit_artwork:
+            current = Path(row['source']).stat()
+            if [current.st_size, current.st_mtime_ns] != row['artwork_signature']:
+                raise ValueError('O arquivo mudou durante a edição da capa. Reabra o arquivo para continuar.')
+            pictures = row['batch_artwork']
+            cover = ''
+            if pictures:
+                from batch_artwork import image_url
+
+                cover = image_url(next((image for image in pictures if image['type'] == 3), pictures[0]))
         previous_cover = ''
-        if cover:
+        if cover or explicit_artwork:
             previous_cover = cover_preview(row['source']) or ''
             if previous_cover:
                 previous_cover = 'data:image/png;base64,' + previous_cover
@@ -149,7 +160,7 @@ def preview(config, cancelled=lambda: False):
                     key='__cover__',
                     label='Capa',
                     before='Capa atual' if previous_cover else 'Sem capa',
-                    after='Capa selecionada',
+                    after='Capa selecionada' if cover else 'Sem capa',
                 )
             )
         if transfer:

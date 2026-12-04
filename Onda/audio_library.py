@@ -431,6 +431,7 @@ def edit_copy(config, emit=lambda *args, **kwargs: None, *, cancelled=lambda: Fa
         )
         if '__cover__' not in selection:
             config.update(cover_path='', cover_url='', tag_transfer_cover=False)
+            config.pop('batch_artwork', None)
     read_audio(source)
     undo_snapshot = ''
     if config.get('_metadata_transaction'):
@@ -482,6 +483,15 @@ def edit_copy(config, emit=lambda *args, **kwargs: None, *, cancelled=lambda: Fa
                     config.get('tag_transfer_cover', True),
                     config.get('tag_transfer_extras', True),
                 )
+            if 'batch_artwork' in config:
+                from mutagen import File
+                from tag_transfer import replace_artwork
+
+                audio = File(target)
+                replace_artwork(audio, config['batch_artwork'])
+                if audio.tags is not None:
+                    audio.save()
+                config.update(cover_path='', cover_url='')
             cover_path = config.get('cover_path', '')
             if not cover_path and str(config.get('cover_url') or '').startswith(
                 'data:image/jpeg;base64,'

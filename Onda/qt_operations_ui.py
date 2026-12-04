@@ -326,7 +326,7 @@ def perform(action, config, cancel, emit):
         target.mkdir(parents=True, exist_ok=True)
         target = target / (uuid.uuid4().hex + '.png')
         source = config['source']
-        if source.startswith('data:image/jpeg;base64,'):
+        if source.startswith('data:image/') and ';base64,' in source:
             from base64 import b64decode
             from io import BytesIO
 
@@ -383,6 +383,32 @@ def perform(action, config, cancel, emit):
         from audio_identification import identify_audio
 
         return identify_audio(config['source'], cancel)
+    if action == 'metadata_batch_read':
+        from audio_library import AUDIO_TYPES, read_audio
+
+        paths = [Path(source) for source in config.get('batch_paths', [])]
+        if directory := config.get('batch_directory'):
+            paths += sorted(Path(directory).iterdir(), key=lambda path: path.name.casefold())
+        rows = {}
+        for path in paths:
+            if cancel.is_set():
+                break
+            if path.suffix.lower() not in AUDIO_TYPES or not path.is_file():
+                continue
+            source = str(path.resolve())
+            if source in rows:
+                continue
+            row = dict(source=source, filename=path.name, record={})
+            try:
+                row['record'] = read_audio(source)
+            except Exception as error:
+                row['error'] = str(error)
+            rows[source] = row
+        return list(rows.values())
+    if action == 'metadata_batch_artwork':
+        from batch_artwork import load
+
+        return load(config['source'])
     if action == 'audio_read':
         from audio_library import read_audio, cover_preview
 

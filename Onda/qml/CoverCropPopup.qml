@@ -15,15 +15,22 @@ Popup {
     property real zoom: 1
     property real offsetX: 0
     property real offsetY: 0
+    property bool listenToEditor: true
+    property url imageSource: workspace.optionValue(workspace.optionsRevision, "metadataCover") || ""
+    signal applyCrop(var parameters)
+    function openCrop() {
+        zoom = 1;
+        offsetX = 0;
+        offsetY = 0;
+        open();
+    }
+    onApplyCrop: parameters => {
+        if (listenToEditor) workspace.invoke("apply_cover_crop", parameters);
+    }
     background: Card { tintPopup: true }
     Connections {
-        target: workspace
-        function onCropRequested() {
-            crop.zoom = 1;
-            crop.offsetX = 0;
-            crop.offsetY = 0;
-            crop.open();
-        }
+        target: crop.listenToEditor ? workspace : null
+        function onCropRequested() { crop.openCrop(); }
     }
     contentItem: ColumnLayout {
         spacing: Math.round(16 * bridge.spacing)
@@ -46,7 +53,7 @@ Popup {
             color: "#101419"
             Image {
                 id: cover
-                source: workspace.optionValue(workspace.optionsRevision, "metadataCover") || ""
+                source: crop.imageSource
                 sourceSize.width: 1024
                 sourceSize.height: 1024
                 width: viewport.width * Math.max(1, implicitWidth / Math.max(1, implicitHeight))
@@ -121,7 +128,7 @@ Popup {
                 primary: true
                 text: bridge.translate("Aplicar capa")
                 onClicked: {
-                    workspace.invoke("apply_cover_crop", {
+                    crop.applyCrop({
                         zoom: crop.zoom,
                         x: crop.offsetX / viewport.width,
                         y: crop.offsetY / viewport.height

@@ -3,6 +3,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 OndaScrollView {
     property bool showOriginalImage:false
+    property int metadataTab: 0
+    property bool metadataBatchOpened: false
     readonly property string imageInputKey:String(workspace.optionValue(workspace.optionsRevision,"imageSource") || "")+"|"+String(workspace.optionValue(workspace.optionsRevision,"imageUrl") || "")+"|"+JSON.stringify([workspace.preferences.image_remove_background,workspace.preferences.image_crop,workspace.preferences.image_rotation,workspace.preferences.image_background,workspace.preferences.image_background_color,workspace.preferences.image_background_image])
     onImageInputKeyChanged:showOriginalImage=false
     CustomAccentPopup {
@@ -17,8 +19,8 @@ OndaScrollView {
         if(!workspace.clipboardHasImage() && field && typeof field.paste === "function")field.paste()
         else workspace.invoke("image_paste",{})
     }}
-    Shortcut {sequence:"Ctrl+Shift+C";enabled:page.visible && page.mode==="metadata";onActivated:workspace.invoke("metadata_copy",{})}
-    Shortcut {sequence:"Ctrl+Shift+V";enabled:page.visible && page.mode==="metadata" && workspace.metadataClipboardAvailable;onActivated:workspace.invoke("metadata_paste",{})}
+    Shortcut {sequence:"Ctrl+Shift+C";enabled:page.visible && page.mode==="metadata" && page.metadataTab===0;onActivated:workspace.invoke("metadata_copy",{})}
+    Shortcut {sequence:"Ctrl+Shift+V";enabled:page.visible && page.mode==="metadata" && page.metadataTab===0 && workspace.metadataClipboardAvailable;onActivated:workspace.invoke("metadata_paste",{})}
     Shortcut {sequence:"Ctrl+Alt+Z";enabled:page.visible && page.mode==="metadata" && !!workspace.optionValue(workspace.optionsRevision,"metadataUndoAvailable");onActivated:workspace.invoke("metadata_undo",{})}
     property var effectsLyricFrame: ({})
     Timer { interval: 100; running: page.visible && page.mode === "effects"; repeat: true; onTriggered: page.effectsLyricFrame=workspace.lyricsClock(true) }
@@ -49,10 +51,28 @@ OndaScrollView {
         OndaMenuItem {visible:page.mode==="metadata";text:bridge.translate("Salvar");enabled:workspace.optionValue(workspace.optionsRevision,"metadataSources").length>0;onTriggered:workspace.invoke("audio_edit",{})}
         OndaMenuItem {visible:page.mode==="metadata";text:bridge.translate("Desfazer última edição")+" · Ctrl+Alt+Z";enabled:!!workspace.optionValue(workspace.optionsRevision,"metadataUndoAvailable");onTriggered:workspace.invoke("metadata_undo",{})}
     }
-    TapHandler {enabled:page.mode!=="effects" || !(workspace.optionValue(workspace.optionsRevision,"effectsResults") || []).length;acceptedButtons:Qt.RightButton;onTapped:toolActions.popup()}
+    TapHandler {enabled:(page.mode!=="metadata" || page.metadataTab===0) && (page.mode!=="effects" || !(workspace.optionValue(workspace.optionsRevision,"effectsResults") || []).length);acceptedButtons:Qt.RightButton;onTapped:toolActions.popup()}
 
     ColumnLayout { width: page.availableWidth; spacing: Math.round(18*bridge.spacing)
-        Card { visible: page.mode !== "effects"; Layout.fillWidth: true; implicitHeight: sourceBody.implicitHeight+36
+        RowLayout {
+            visible: page.mode === "metadata"
+            ActionButton {
+                objectName: "metadataEditorTab"
+                text: bridge.translate("Editor")
+                primary: page.metadataTab === 0
+                onClicked: page.metadataTab = 0
+            }
+            ActionButton {
+                objectName: "metadataBatchTab"
+                text: bridge.translate("Edição em lote")
+                primary: page.metadataTab === 1
+                onClicked: {
+                    page.metadataBatchOpened = true;
+                    page.metadataTab = 1;
+                }
+            }
+        }
+        Card { visible: page.mode !== "effects" && (page.mode !== "metadata" || page.metadataTab === 0); Layout.fillWidth: true; implicitHeight: sourceBody.implicitHeight+36
             ColumnLayout { id: sourceBody; anchors.fill: parent; anchors.margins: 18; spacing: Math.round(12*bridge.spacing)
                 GridLayout { Layout.fillWidth: true; columns: page.mode==="images" && page.availableWidth<800 ? 2 : 3; columnSpacing: Math.round(10*bridge.spacing); rowSpacing: 8
                     ActionButton { Layout.row: page.mode==="images" && page.availableWidth<800 ? 1 : 0; Layout.column: 0; Layout.fillWidth: page.mode==="images" && page.availableWidth<800; objectName: "toolChooseFile"; primary: true; text: bridge.translate("Escolher arquivo"); onClicked: workspace.invoke("pick",{kind: page.mode === "effects" ? "effects" : page.mode === "images" ? "image" : page.mode}) }
@@ -335,8 +355,14 @@ OndaScrollView {
             }
         }
         Loader {
+            active: page.mode === "metadata" && page.metadataBatchOpened
+            visible: active && page.metadataTab === 1
+            Layout.fillWidth: true
+            sourceComponent: MetadataBatchView {}
+        }
+        Loader {
             active: page.mode === "metadata"
-            visible: active
+            visible: active && page.metadataTab === 0
             Layout.fillWidth: true
             sourceComponent: ColumnLayout {
                 spacing: Math.round(14*bridge.spacing)

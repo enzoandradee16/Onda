@@ -298,11 +298,51 @@ def decode(raw):
         raise ValueError('Copie as tags de uma música no ONDA primeiro.') from None
 
 
+def replace_artwork(target, pictures):
+    from mutagen.flac import Picture
+    from mutagen.id3 import APIC
+    from mutagen.mp4 import MP4Cover
+
+    kind = family(target)
+    if target.tags is None:
+        if not pictures:
+            return
+        target.add_tags()
+    if kind == 'id3':
+        target.tags.delall('APIC')
+    elif kind == 'mp4':
+        target.tags.pop('covr', None)
+    elif hasattr(target, 'clear_pictures'):
+        target.clear_pictures()
+    else:
+        target.tags.pop('metadata_block_picture', None)
+    for image in pictures:
+        data = base64.b64decode(image['data'], validate=True)
+        if kind == 'id3':
+            frame = APIC(encoding=3, mime=image['mime'], type=image['type'],
+                         desc=image.get('description', ''), data=data)
+            target.tags.add(frame)
+        elif kind == 'mp4':
+            target.tags['covr'] = list(target.tags.get('covr', [])) + [
+                MP4Cover(data, imageformat=MP4Cover.FORMAT_PNG
+                         if image['mime'] == 'image/png' else MP4Cover.FORMAT_JPEG)
+            ]
+        else:
+            picture = Picture()
+            picture.data = data
+            picture.mime = image['mime']
+            picture.type = image['type']
+            picture.desc = image.get('description', '')
+            if hasattr(target, 'add_picture'):
+                target.add_picture(picture)
+            else:
+                target.tags['metadata_block_picture'] = list(
+                    target.tags.get('metadata_block_picture', [])
+                ) + [base64.b64encode(picture.write()).decode()]
+
 def apply(source, payload, changes, include_art=True, include_extras=True):
     from mutagen import File
-    from mutagen.id3 import ID3, APIC, TXXX, USLT, COMM
-    from mutagen.mp4 import MP4Cover
-    from mutagen.flac import Picture
+    from mutagen.id3 import ID3, TXXX, USLT, COMM
 
     payload = decode(encode(payload))
     target = File(source)
@@ -398,49 +438,7 @@ def apply(source, payload, changes, include_art=True, include_extras=True):
         else:
             target.tags['\xa9lyr' if kind == 'mp4' else 'lyrics'] = [text]
     if include_art and payload.get('artwork'):
-        if kind == 'id3':
-            target.tags.delall('APIC')
-        elif kind == 'mp4':
-            target.tags.pop('covr', None)
-        elif hasattr(target, 'clear_pictures'):
-            target.clear_pictures()
-        elif 'metadata_block_picture' in target.tags:
-            del target.tags['metadata_block_picture']
-        for image in payload['artwork']:
-            data = base64.b64decode(image['data'])
-            if kind == 'id3':
-                target.tags.add(
-                    APIC(
-                        encoding=3,
-                        mime=image['mime'],
-                        type=image['type'],
-                        desc=image.get('description', ''),
-                        data=data,
-                    )
-                )
-            elif kind == 'mp4':
-                target.tags['covr'] = list(target.tags.get('covr', [])) + [
-                    MP4Cover(
-                        data,
-                        imageformat=(
-                            MP4Cover.FORMAT_PNG
-                            if image['mime'] == 'image/png'
-                            else MP4Cover.FORMAT_JPEG
-                        ),
-                    )
-                ]
-            else:
-                picture = Picture()
-                picture.data = data
-                picture.mime = image['mime']
-                picture.type = image['type']
-                picture.desc = image.get('description', '')
-                if hasattr(target, 'add_picture'):
-                    target.add_picture(picture)
-                else:
-                    target.tags['metadata_block_picture'] = list(
-                        target.tags.get('metadata_block_picture', [])
-                    ) + [base64.b64encode(picture.write()).decode()]
+        replace_artwork(target, payload['artwork'])
     target.save()
     return remaining
 

@@ -1049,6 +1049,147 @@ class NativeDesktopTests(unittest.TestCase):
         self.task_done('audio_edit')
         self.assertIn('2 arquivos salvos', self.ws.status)
 
+    def test_metadata_batch_tab_only_writes_selected_files(self):
+        import wave
+        from audio_library import read_audio
+
+        for name in ('one.wav', 'two.wav', 'three.wav'):
+            with wave.open(str(self.root / name), 'wb') as audio:
+                audio.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+                audio.writeframes(bytes(1600))
+        self.ws.load_metadata_batch(directory=str(self.root))
+        self.task_done('metadata_batch_read')
+        rows = self.ws.options['metadataBatchRows']
+        self.assertEqual([row['filename'] for row in rows], ['one.wav', 'three.wav', 'two.wav'])
+        self.ws.accept_files('metadata_batch', [str(self.root / 'two.wav')])
+        self.task_done('metadata_batch_read')
+        self.assertEqual(len(self.ws.options['metadataBatchRows']), 3)
+        sources = [row['source'] for row in rows if row['filename'] != 'three.wav']
+        self.ws.edit_metadata_batch(dict(sources=sources, changes={'album': 'Batch album'}, overwrite=True))
+        self.task_done('metadata_changes_preview')
+        review = self.ws.choice
+        self.assertEqual([row['source'] for row in review['entries']], sources)
+        self.ws.replyChoice(review['identity'], {'selected': {'0': ['album'], '1': ['album']}})
+        self.task_done('audio_edit')
+        self.task_done('metadata_batch_read')
+        self.assertEqual([read_audio(path)['album'] for path in sources], ['Batch album', 'Batch album'])
+        self.assertFalse(read_audio(str(self.root / 'three.wav')).get('album'))
+        self.assertEqual(self.ws.options['metadataSources'], [])
+
+    def test_metadata_batch_renames_plays_and_pastes_tags(self):
+        from audio_library import read_audio, write_audio
+
+        self.addCleanup(self.app.clipboard().clear)
+        source = self.tone('source.wav').resolve()
+        target = self.tone('target.wav').resolve()
+        write_audio(str(source), {'album': 'Source album'})
+        self.ws.load_metadata_batch([str(source), str(target)])
+        self.task_done('metadata_batch_read')
+        row = self.ws.options['metadataBatchRows'][0]
+        with self.assertRaises(ValueError):
+            self.ws.rename_metadata_batch_file(row, 'target')
+        with self.assertRaises(ValueError):
+            self.ws.rename_metadata_batch_file(row, '../bad')
+        self.ws.invoke('metadata_batch_rename', {'source': str(source), 'name': 'renamed'})
+        self.task_done('metadata_batch_read')
+        renamed = source.with_name('renamed.wav')
+        self.assertFalse(source.exists())
+        self.assertEqual(read_audio(str(renamed))['album'], 'Source album')
+        self.assertEqual(self.ws.options['metadataBatchRows'][0]['filename'], renamed.name)
+        with patch.object(self.ws.player, 'play') as play:
+            self.ws.invoke('metadata_batch_play', {'source': str(renamed), 'start': 0.05})
+            self.assertEqual(play.call_args.args[0], str(renamed))
+            self.assertEqual(play.call_args.kwargs['start'], 0.05)
+            self.assertTrue(play.call_args.kwargs['full_track'])
+            self.ws.invoke('metadata_batch_stop', {})
+
+        self.ws.invoke('metadata_batch_copy', {'source': str(renamed)})
+        self.task_done('audio_tags_copy')
+        self.ws.invoke('metadata_batch_paste', {'source': str(target)})
+        self.assertEqual(self.ws.options['metadataBatchClipboardFields']['album'], 'Source album')
+        self.assertFalse(read_audio(str(target)).get('album'))
+        self.ws.edit_metadata_batch(dict(sources=[str(target)], overwrite=True))
+        self.task_done('metadata_changes_preview')
+        review = self.ws.choice
+        self.ws.replyChoice(review['identity'], {'selected': {'0': ['album']}})
+        self.task_done('audio_edit')
+        self.task_done('metadata_batch_read')
+        self.assertEqual(read_audio(str(target))['album'], 'Source album')
+
+    def test_metadata_batch_identifies_and_stages_results_per_file(self):
+        one = self.tone('Artist - One.wav').resolve()
+        two = self.tone('Two.wav').resolve()
+        self.ws.load_metadata_batch([str(one), str(two)])
+        self.task_done('metadata_batch_read')
+        candidate = dict(title='Matched one', artists=['Artist'], source_url='catalog:one')
+        result = dict(anchor=dict(title='One', artists=['Artist']), candidates=[candidate])
+        with patch('filename_metadata.search', return_value=result) as search, patch(
+            'filename_metadata.details', return_value={'changes': {'title': 'Matched one'}}
+        ):
+            self.ws.invoke('metadata_batch_identify_name', {'source': str(one)})
+            self.task_done('audio_name_search')
+            self.assertEqual(search.call_args.args[0]['filename'], one.name)
+            self.ws.replyChoice(self.ws.choice['identity'], {'selected_id': 'catalog:one'})
+            self.task_done('audio_name_details')
+        with patch('audio_identification.identify_audio', return_value={'title': 'Matched two', '_recording_id': 'two'}):
+            self.ws.invoke('metadata_batch_identify_audio', {'source': str(two)})
+            self.task_done('audio_identify')
+            self.ws.replyChoice(self.ws.choice['identity'], {'selected_id': 'acoustid:two'})
+        matches = self.ws.options['metadataBatchMatches']
+        self.assertEqual(matches[str(one)]['changes']['title'], 'Matched one')
+        self.assertEqual(matches[str(two)]['changes']['title'], 'Matched two')
+        self.ws.edit_metadata_batch(dict(sources=[str(one), str(two)], overwrite=True))
+        self.task_done('metadata_changes_preview')
+        self.assertEqual([row['fields'][0]['after'] for row in self.ws.choice['entries']], ['Matched one', 'Matched two'])
+
+    def test_metadata_batch_cover_menu_stages_multiple_images_and_removal(self):
+        from mutagen.wave import WAVE
+        from PIL import Image
+
+        self.addCleanup(self.app.clipboard().clear)
+        source = str(self.tone('cover.wav').resolve())
+        untouched = str(self.tone('untouched.wav').resolve())
+        self.ws.load_metadata_batch([source, untouched])
+        self.task_done('metadata_batch_read')
+        self.ws.metadata_batch_artwork(source)
+        self.task_done('metadata_batch_artwork')
+        red = self.root / 'red.png'
+        blue = self.root / 'blue.png'
+        Image.new('RGB', (24, 24), 'red').save(red)
+        Image.new('RGB', (32, 20), 'blue').save(blue)
+
+        def action(command, **params):
+            self.ws.dispatch('metadata_batch_cover', dict(params, command=command, source=source))
+
+        def save():
+            self.ws.edit_metadata_batch(dict(sources=[source], overwrite=True))
+            self.task_done('metadata_changes_preview')
+            review = self.ws.choice
+            self.assertEqual(review['entries'][0]['fields'][0]['key'], '__cover__')
+            self.ws.replyChoice(review['identity'], {'selected': {'0': ['__cover__']}})
+            self.task_done('audio_edit')
+            self.task_done('metadata_batch_read')
+            self.task_done('metadata_batch_artwork')
+
+        with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName', side_effect=[(str(red), ''), (str(blue), '')]):
+            action('add')
+            action('add')
+        action('type', type=4)
+        action('cut')
+        action('paste')
+        self.assertEqual(len(self.ws.options['metadataBatchArtwork']['items']), 1)
+        with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName', return_value=(str(red), '')):
+            action('add')
+        action('crop', zoom=1, x=0, y=0)
+        self.task_done('cover_crop')
+        save()
+        self.assertEqual(sorted(int(frame.type) for frame in WAVE(source).tags.getall('APIC')), [3, 4])
+        self.assertIsNone(WAVE(untouched).tags)
+        action('remove')
+        action('remove')
+        save()
+        self.assertEqual(WAVE(source).tags.getall('APIC'), [])
+
     def test_images_export_preserves_source(self):
         from PIL import Image
 

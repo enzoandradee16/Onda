@@ -183,6 +183,363 @@ class ResponsiveLayoutTests(unittest.TestCase):
                 details.x() - (cover.x() + cover.width()), 12, delta=1
             )
 
+    def test_metadata_batch_is_a_separate_tab_with_a_filterable_file_list(self):
+        from PySide6.QtCore import QObject, QMetaObject, QPointF, Qt
+        from PySide6.QtTest import QTest
+
+        self.case.window.resize(1500, 950)
+        self.case.ws.selectPage('metadata')
+        self.case.ws.setOption('metadataBatchRows', [
+            {'source': 'one.wav', 'filename': 'one.wav', 'record': {'title': 'First track'}},
+            {'source': 'two.wav', 'filename': 'two.wav', 'record': {'title': 'Second track'}},
+        ])
+        self.case.settle()
+        root = self.case.window
+
+        def find(item, name):
+            if item.objectName() == name:
+                return item
+            return next(
+                (match for child in item.childItems() if (match := find(child, name))),
+                None,
+            )
+
+        editor = find(root.contentItem(), 'metadataField_title')
+        self.assertTrue(editor.isVisible())
+        self.assertTrue(QMetaObject.invokeMethod(root.findChild(QObject, 'metadataBatchTab'), 'click'))
+        for _ in range(3):
+            self.case.settle()
+        self.assertFalse(editor.isVisible())
+        batch = root.findChild(QObject, 'metadataBatchView')
+        files = batch.findChild(QObject, 'metadataBatchFiles')
+        self.assertTrue(files.isVisible())
+        self.assertEqual(files.property('count'), 2)
+        row = find(files, 'metadataBatchFileRow')
+        point = row.mapToScene(QPointF(row.width() - 16, row.height() / 2)).toPoint()
+        QTest.mouseClick(root, Qt.MouseButton.RightButton, pos=point)
+        self.case.settle()
+        menu = batch.findChild(QObject, 'metadataBatchFileMenu')
+        self.assertTrue(menu.property('visible'))
+        self.assertEqual(batch.property('selectedPaths').toVariant(), [])
+        QMetaObject.invokeMethod(menu, 'close')
+        files.forceActiveFocus()
+        QTest.keyClick(root, Qt.Key.Key_F2)
+        self.case.settle()
+        dialog = batch.findChild(QObject, 'metadataBatchRenameDialog')
+        self.assertTrue(dialog.property('visible'))
+        self.assertEqual(batch.findChild(QObject, 'metadataBatchFilename').property('text'), 'one')
+        QMetaObject.invokeMethod(dialog, 'reject')
+        QTest.mouseClick(root, Qt.MouseButton.LeftButton, pos=point)
+        self.case.settle()
+        self.assertFalse(row.property('checkedRow'))
+        checkbox = row.property('contentItem').childItems()[0]
+        checkbox_point = checkbox.mapToScene(QPointF(checkbox.width() / 2, checkbox.height() / 2)).toPoint()
+        QTest.mouseClick(root, Qt.MouseButton.LeftButton, pos=checkbox_point)
+        self.case.settle()
+        self.assertTrue(row.property('checkedRow'))
+        QTest.mouseClick(root, Qt.MouseButton.LeftButton, pos=point)
+        self.case.settle()
+        self.assertTrue(row.property('checkedRow'))
+
+        def luminance(color):
+            rgb = [color.redF(), color.greenF(), color.blueF()]
+            linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+            return sum(c * weight for c, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+        from PySide6.QtGui import QColor
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+
+        for theme in ('Claro', 'Escuro', 'Alto contraste'):
+            self.case.ws.setSetting('theme_mode', theme)
+            self.case.ws.setSetting('theme_accent', '#cda8a8')
+            self.case.settle()
+            foreground = luminance(QColor(self.case.bridge.palette['text']))
+            background = luminance(row.property('background').property('color'))
+            self.assertGreaterEqual((max(foreground, background) + .05) / (min(foreground, background) + .05), 4.5)
+
+        with TemporaryDirectory() as folder:
+            cover = Path(folder) / 'cover.png'
+            Image.new('RGB', (240, 240), '#cda8a8').save(cover)
+            self.case.ws.setOption('metadataBatchCoverPath', str(cover))
+            self.case.ws.setOption('metadataBatchArtwork', dict(source='one.wav', family='id3', index=0,
+                                                                   items=[dict(type=3, description='')]))
+            self.case.settle()
+            artwork = batch.findChild(QObject, 'metadataBatchArtwork')
+            self.assertTrue(artwork.isVisible())
+            self.assertGreaterEqual(artwork.width(), 100)
+            self.assertEqual(artwork.width(), artwork.height())
+            cover_point = artwork.mapToScene(QPointF(artwork.width() / 2, artwork.height() / 2)).toPoint()
+            QTest.mouseClick(root, Qt.MouseButton.RightButton, pos=cover_point)
+            self.case.settle()
+            cover_menu = batch.findChild(QObject, 'metadataBatchCoverMenu')
+            self.assertTrue(cover_menu.property('visible'))
+            QMetaObject.invokeMethod(cover_menu, 'close')
+            self.case.ws.setOption('metadataBatchCoverPath', '')
+        batch.findChild(QObject, 'metadataBatchFilter').setProperty('text', 'Second')
+        self.case.settle()
+        self.assertEqual(files.property('count'), 1)
+        self.assertTrue(QMetaObject.invokeMethod(root.findChild(QObject, 'metadataEditorTab'), 'click'))
+        self.case.settle()
+        self.assertTrue(editor.isVisible())
+
+    def test_metadata_batch_modifier_selection_and_keyboard(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QObject, QMetaObject, QPointF, Qt
+        from PySide6.QtTest import QTest
+
+        root = self.case.window
+        root.resize(1500, 1080)
+        self.case.ws.selectPage('metadata')
+        with patch.object(self.case.ws, 'metadata_batch_artwork'):
+            self.case.ws.setOption('metadataBatchRows', [
+                dict(source=f'{i}.wav', filename=f'{i}.wav', record={'title': f'Track {i}'},
+                     error='Unreadable' if i == 2 else '') for i in range(6)
+            ])
+            QMetaObject.invokeMethod(root.findChild(QObject, 'metadataBatchTab'), 'click')
+            self.case.settle()
+            batch = root.findChild(QObject, 'metadataBatchView')
+            files = batch.findChild(QObject, 'metadataBatchFiles')
+
+            def descendants(item):
+                for child in item.childItems():
+                    yield child
+                    yield from descendants(child)
+
+            rows = [item for item in descendants(files) if item.objectName() == 'metadataBatchFileRow']
+            def selected(*indices):
+                self.assertEqual(set(batch.property('selectedPaths').toVariant()), {f'{i}.wav' for i in indices})
+
+            def click(index, modifiers=Qt.KeyboardModifier.NoModifier):
+                row = rows[index]
+                point = row.mapToScene(QPointF(row.width() - 16, row.height() / 2)).toPoint()
+                QTest.mouseClick(root, Qt.MouseButton.LeftButton, modifiers, point)
+                self.case.settle()
+
+            ctrl = Qt.KeyboardModifier.ControlModifier
+            shift = Qt.KeyboardModifier.ShiftModifier
+            click(1)
+            selected()
+            click(3, ctrl)
+            click(4, ctrl)
+            selected(3, 4)
+            click(3, ctrl)
+            selected(4)
+            click(1)
+            selected(4)
+            click(4, shift)
+            selected(1, 3, 4)
+            click(3, shift)
+            selected(1, 3)
+            click(0, ctrl)
+            click(5, ctrl | shift)
+            selected(0, 1, 3, 4, 5)
+
+            QTest.keyClick(root, Qt.Key.Key_Escape)
+            selected()
+            QTest.keyClick(root, Qt.Key.Key_Home)
+            self.assertEqual(batch.property('focusedPath'), '0.wav')
+            QTest.keyClick(root, Qt.Key.Key_Down, shift)
+            selected(0, 1)
+            QTest.keyClick(root, Qt.Key.Key_End, shift)
+            selected(0, 1, 3, 4, 5)
+            QTest.keyClick(root, Qt.Key.Key_Up, shift)
+            selected(0, 1, 3, 4)
+            QTest.keyClick(root, Qt.Key.Key_Up, ctrl)
+            self.assertEqual(batch.property('focusedPath'), '3.wav')
+            selected(0, 1, 3, 4)
+            QTest.keyClick(root, Qt.Key.Key_Space)
+            selected(0, 1, 4)
+            QTest.keyClick(root, Qt.Key.Key_Escape)
+            selected()
+
+            QTest.keyClick(root, Qt.Key.Key_Home)
+            QTest.keyClick(root, Qt.Key.Key_Space)
+            QTest.keyClick(root, Qt.Key.Key_End)
+            QTest.keyClick(root, Qt.Key.Key_Up, ctrl | shift)
+            selected(0, 4, 5)
+            QTest.keyClick(root, Qt.Key.Key_Up, ctrl | shift)
+            selected(0, 3, 4, 5)
+            QTest.keyClick(root, Qt.Key.Key_Escape)
+            selected()
+
+            filtering = batch.findChild(QObject, 'metadataBatchFilter')
+            filtering.setProperty('text', 'Track 4')
+            self.case.settle()
+            files.forceActiveFocus()
+            QTest.keyClick(root, Qt.Key.Key_A, ctrl)
+            selected(4)
+            filtering.setProperty('text', '')
+            self.case.settle()
+            QTest.keyClick(root, Qt.Key.Key_A, ctrl)
+            selected(0, 1, 3, 4, 5)
+            filtering.forceActiveFocus()
+            filtering.setProperty('text', 'Track')
+            QTest.keyClick(root, Qt.Key.Key_A, ctrl)
+            self.assertEqual(filtering.property('selectedText'), 'Track')
+            selected(0, 1, 3, 4, 5)
+
+    def test_metadata_batch_focus_enables_editing_without_checking(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QObject, QMetaObject, QPointF, Qt
+        from PySide6.QtTest import QTest
+
+        root = self.case.window
+        root.resize(1500, 1050)
+        self.case.ws.selectPage('metadata')
+        with patch.object(self.case.ws, 'metadata_batch_artwork'):
+            self.case.ws.setOption('metadataBatchRows', [
+                {'source': 'one.wav', 'filename': 'one.wav', 'record': {'title': 'First track'}},
+                {'source': 'two.wav', 'filename': 'two.wav', 'record': {'title': 'Second track'}},
+            ])
+            QMetaObject.invokeMethod(root.findChild(QObject, 'metadataBatchTab'), 'click')
+            self.case.settle()
+            batch = root.findChild(QObject, 'metadataBatchView')
+
+            def descendants(item):
+                for child in item.childItems():
+                    yield child
+                    yield from descendants(child)
+
+            title = next(item for item in descendants(batch) if item.objectName() == 'metadataBatchField_title')
+            rows = [item for item in descendants(batch) if item.objectName() == 'metadataBatchFileRow']
+            second = rows[1]
+            point = second.mapToScene(QPointF(second.width() - 16, second.height() / 2)).toPoint()
+            QTest.mouseClick(root, Qt.MouseButton.LeftButton, pos=point)
+            self.case.settle()
+            self.assertEqual(batch.property('focusedPath'), 'two.wav')
+            self.assertEqual(batch.property('selectedPaths').toVariant(), [])
+            self.assertTrue(title.isEnabled())
+            self.assertEqual(title.property('text'), 'Second track')
+            save = batch.findChild(QObject, 'metadataBatchSave')
+            self.assertFalse(save.isEnabled())
+            title.forceActiveFocus()
+            QTest.keyClick(root, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            for character in 'edited title':
+                QTest.keyClick(root, Qt.Key(ord(character.upper())))
+            self.case.settle()
+            self.assertTrue(save.isEnabled())
+            with patch.object(self.case.ws, 'edit_metadata_batch') as edit:
+                QMetaObject.invokeMethod(save, 'click')
+                self.case.settle()
+                params = edit.call_args.args[0]
+                self.assertEqual(params['sources'], ['two.wav'])
+                self.assertEqual(params['changes'], {'title': 'edited title'})
+
+            batch.setProperty('changes', {})
+            batch.setProperty('selectedPaths', ['one.wav'])
+            QTest.mouseClick(root, Qt.MouseButton.LeftButton, pos=point)
+            self.case.settle()
+            self.assertEqual(title.property('text'), 'First track')
+            self.assertEqual(save.property('parameters').toVariant()['sources'], ['one.wav'])
+            checkbox = second.property('contentItem').childItems()[0]
+            point = checkbox.mapToScene(QPointF(checkbox.width() / 2, checkbox.height() / 2)).toPoint()
+            QTest.mouseClick(root, Qt.MouseButton.LeftButton, pos=point)
+            self.case.settle()
+            self.assertEqual(save.property('parameters').toVariant()['sources'], ['one.wav', 'two.wav'])
+            self.assertEqual(title.property('text'), '')
+            self.case.ws.setOption('metadataBatchRows', [])
+            self.case.settle()
+            self.assertFalse(title.isEnabled())
+            self.assertFalse(save.isEnabled())
+
+    def test_metadata_batch_spacing_columns_and_cover_menu(self):
+        from PySide6.QtCore import QObject, QMetaObject, QPointF, Qt
+        from PySide6.QtTest import QTest
+
+        root = self.case.window
+        self.case.ws.selectPage('metadata')
+        self.case.ws.setOption('metadataBatchRows', [
+            {'source': f'{i}.wav', 'filename': f'Track {i}.wav', 'record': {'title': 'Track'}}
+            for i in range(3)
+        ])
+        QMetaObject.invokeMethod(root.findChild(QObject, 'metadataBatchTab'), 'click')
+        self.case.settle()
+        batch = root.findChild(QObject, 'metadataBatchView')
+        files = batch.findChild(QObject, 'metadataBatchFiles')
+
+        def descendants(item):
+            for child in item.childItems():
+                yield child
+                yield from descendants(child)
+
+        for width, font_size in ((1920, '100%'), (1200, '100%'), (920, '100%'), (1920, '125%')):
+            with self.subTest(width=width, font_size=font_size):
+                self.case.ws.setSetting('interface_font_size', font_size)
+                root.resize(width, 1080)
+                for _ in range(3):
+                    self.case.settle()
+                fields = [next(item for item in descendants(batch) if item.objectName() == 'metadataBatchField_' + key)
+                          for key in ('release_date', 'track_number', 'disc_number')]
+                self.assertLessEqual(max(f.width() for f in fields) - min(f.width() for f in fields), 1)
+                for field in fields:
+                    group = field.parentItem()
+                    label = next(child for child in group.childItems() if child != field)
+                    self.assertGreaterEqual(field.y() - label.y() - label.height(), 5)
+                    self.assertGreaterEqual(field.width(), 60)
+                editor = batch.findChild(QObject, 'metadataBatchTagCard')
+                panel = batch.findChild(QObject, 'metadataBatchFilesCard')
+                if batch.property('split'):
+                    self.assertAlmostEqual(editor.y(), panel.y(), delta=1)
+                    self.assertAlmostEqual(editor.height(), panel.height(), delta=1)
+                else:
+                    self.assertLessEqual(panel.y() + panel.height(), editor.y())
+                rows = [item for item in descendants(files) if item.objectName() == 'metadataBatchFileRow']
+                self.assertEqual(len(rows), 3)
+                header = files.property('headerItem')
+                header_cells = next(item for item in header.childItems() if 'RowLayout' in item.metaObject().className()).childItems()
+                for row in rows:
+                    cells = row.property('contentItem').childItems()
+                    for cell, heading in zip(cells, header_cells):
+                        if cell.isVisible() and heading.isVisible():
+                            self.assertAlmostEqual(cell.mapToItem(row, 0, 0).x(), heading.mapToItem(header, 0, 0).x(), delta=1)
+                    self.assertGreaterEqual(row.height(), cells[0].height() + 8)
+                for previous, following in zip(rows, rows[1:]):
+                    self.assertGreaterEqual(following.y() - previous.y() - previous.height(), 6)
+
+                # Cover loading clears its data before publishing the next file.
+                self.case.ws.setOption('metadataBatchArtwork', {'source': '0.wav'})
+                self.case.settle()
+                def geometry():
+                    return tuple((item.width(), item.height()) for item in (editor, panel, files))
+
+                stable = geometry()
+                observed = []
+                def record_geometry():
+                    observed.append(geometry())
+
+                for item in (editor, panel, files):
+                    item.widthChanged.connect(record_geometry)
+                    item.heightChanged.connect(record_geometry)
+                try:
+                    self.case.ws.setOption('metadataBatchArtwork', {})
+                    self.case.settle()
+                    self.assertEqual(geometry(), stable)
+                    self.case.ws.setOption('metadataBatchArtwork', {'source': '1.wav'})
+                    self.case.settle()
+                    self.assertEqual(geometry(), stable)
+                    self.assertTrue(all(value == stable for value in observed), observed)
+                finally:
+                    for item in (editor, panel, files):
+                        item.widthChanged.disconnect(record_geometry)
+                        item.heightChanged.disconnect(record_geometry)
+
+        menu = batch.findChild(QObject, 'metadataBatchCoverMenu')
+        QMetaObject.invokeMethod(menu, 'open')
+        self.case.settle()
+        option = batch.findChild(QObject, 'metadataBatchKeepAspectRatio')
+        indicator = option.property('indicator')
+        label = option.property('contentItem')
+        self.assertLessEqual(indicator.x() + indicator.width() + 6, label.x())
+        self.assertGreaterEqual(label.width(), label.implicitWidth())
+        self.assertTrue(option.property('checked'))
+        point = option.mapToScene(QPointF(option.width() / 2, option.height() / 2)).toPoint()
+        QTest.mouseClick(root, Qt.MouseButton.LeftButton, pos=point)
+        self.case.settle()
+        self.assertFalse(option.property('checked'))
+        QMetaObject.invokeMethod(menu, 'close')
+
     def test_playback_search_keeps_drag_position_when_metadata_arrives(self):
         from PySide6.QtCore import QObject, QPoint, QPointF, Qt
         from PySide6.QtTest import QTest

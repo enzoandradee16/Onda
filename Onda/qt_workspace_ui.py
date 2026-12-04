@@ -205,6 +205,8 @@ class DesktopWorkspace(QObject):
         self.preview_timer.setSingleShot(True)
         self.preview_timer.setInterval(150)
         self.preview_timer.timeout.connect(self.play_effects_preview)
+        self._batch_artwork_drafts = {}
+        self._batch_artwork = None
         self.image_preview_timer = QTimer(self)
         self.image_preview_timer.setSingleShot(True)
         self.image_preview_timer.setInterval(400)
@@ -271,6 +273,16 @@ class DesktopWorkspace(QObject):
             'imagePreview': '',
             'imageGalleryEmbedded': False,
             'metadataSources': [],
+            'metadataBatchRows': [],
+            'metadataBatchCover': '',
+            'metadataBatchCoverPath': '',
+            'metadataBatchArtwork': {},
+            'metadataBatchArtworkChanges': [],
+            'metadataBatchDirectory': '',
+            'metadataBatchRename': {},
+            'metadataBatchMatches': {},
+            'metadataBatchPaste': False,
+            'metadataBatchClipboardFields': {},
             'metadata': {},
             'cover_path': '',
             'lyrics_path': '',
@@ -2277,6 +2289,18 @@ class DesktopWorkspace(QObject):
             self.paste_metadata_tags()
         elif action == 'audio_edit':
             self.edit_audio()
+        elif action == 'metadata_batch_artwork':
+            self.metadata_batch_artwork(str(p.get('source', '')))
+        elif action == 'metadata_batch_cover':
+            self.metadata_batch_cover_action(p)
+        elif action == 'metadata_batch_edit':
+            self.edit_metadata_batch(p)
+        elif action == 'metadata_batch_clear_paste':
+            self._metadata_batch_transfer = None
+            self.options['metadataBatchClipboardFields'] = {}
+            self.setOption('metadataBatchPaste', False)
+        elif action.startswith('metadata_batch_'):
+            self.metadata_batch_file_action(action, p)
         elif action == 'metadata_undo':
             if self.choice or any(
                 key in self.tasks for key in ('audio_edit', 'metadata_changes_preview')
@@ -2807,6 +2831,7 @@ class DesktopWorkspace(QObject):
             'convert': 'Conversão',
             'probe': 'Leitura do áudio',
             'audio_read': 'Leitura dos metadados',
+            'metadata_batch_read': 'Leitura dos metadados',
             'card_details': 'Carregamento de capas e metadados',
             'history_details': 'Carregamento de detalhes do histórico',
             'effects_collection': 'Carregamento da lista para reprodução',
@@ -4266,13 +4291,20 @@ class DesktopWorkspace(QObject):
             if path:
                 self.setSetting(kind, path)
             return
-        multiple = kind in ('converter', 'metadata', 'effects_queue')
+        if kind == 'metadata_batch_folder':
+            path = QFileDialog.getExistingDirectory(None, tr('Abrir pasta'), '')
+            if path:
+                self.load_metadata_batch(directory=path)
+            return
+        multiple = kind in ('converter', 'metadata', 'metadata_batch', 'effects_queue')
         filters = {
             'converter': 'Mídia (*.mp3 *.m4a *.aac *.flac *.wav *.ogg *.opus *.mp4 *.mkv *.mov *.avi *.webm);;Todos os arquivos (*)',
             'effects': 'Áudio (*.mp3 *.m4a *.aac *.flac *.wav *.ogg *.opus)',
             'metadata': 'Áudio (*.mp3 *.m4a *.flac *.ogg *.opus *.wav)',
+            'metadata_batch': 'Áudio (*.mp3 *.m4a *.flac *.ogg *.opus *.wav)',
             'image': 'Imagens (*.png *.jpg *.jpeg *.webp *.gif *.svg)',
             'cover_path': 'Imagens (*.png *.jpg *.jpeg *.webp)',
+            'metadataBatchCoverPath': 'Imagens (*.png *.jpg *.jpeg *.webp)',
             'jukeboxLyrics': 'Letras sincronizadas (*.lrc *.txt);;Todos os arquivos (*)',
             'effectLyrics': 'Letras sincronizadas (*.lrc *.txt);;Todos os arquivos (*)',
             'lyrics_path': 'Letras (*.lrc *.txt)',
@@ -4299,6 +4331,9 @@ class DesktopWorkspace(QObject):
         self.accept_files(kind, paths)
 
     def accept_files(self, kind, paths):
+        if kind == 'metadata_batch':
+            self.load_metadata_batch(paths)
+            return
         if kind in ('effects', 'effects_queue'):
             if kind == 'effects' and paths:
                 self.bridge.openFile(QUrl.fromLocalFile(str(paths[0])))
@@ -4538,6 +4573,389 @@ class DesktopWorkspace(QObject):
         self.options['originalCover'] = cover
         self.optionsChanged.emit()
 
+    def load_metadata_batch(self, paths=(), directory=''):
+        def loaded(rows):
+            if directory:
+                self.options.update(metadataBatchDirectory=directory, metadataBatchMatches={})
+            if not rows:
+                if directory:
+                    self.setOption('metadataBatchRows', [])
+                self.notify(tr('Escolha um arquivo de áudio.'))
+                return
+            merged = {} if directory else {
+                row['source']: row for row in self.options['metadataBatchRows']
+            }
+            merged.update((row['source'], row) for row in rows)
+            self.setOption('metadataBatchRows', list(merged.values()))
+
+        self.run_task('metadata_batch_read', dict(batch_paths=list(paths), batch_directory=directory), loaded)
+
+    @Slot(result=float)
+    def metadataBatchPosition(self):
+        return self.player.position_snapshot() if self.preview_kind == 'metadata_batch' else 0.0
+
+    def metadata_batch_file_action(self, action, params):
+        if action == 'metadata_batch_stop':
+            if self.preview_kind == 'metadata_batch':
+                self.stop_preview()
+            return
+        source = params.get('source')
+        rows = self.options['metadataBatchRows']
+        row = next((row for row in rows if row['source'] == source), None)
+        if row is None:
+            return
+        path = Path(source)
+        if action == 'metadata_batch_folder':
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+        elif action == 'metadata_batch_path':
+            QGuiApplication.clipboard().setText(source)
+        elif action == 'metadata_batch_reload':
+            self.load_metadata_batch([source])
+        elif action == 'metadata_batch_remove':
+            if self.preview_kind == 'metadata_batch' and self.preview_source == source:
+                self.stop_preview()
+            self.options['metadataBatchMatches'].pop(source, None)
+            self._batch_artwork_drafts.pop(source, None)
+            self.options['metadataBatchArtworkChanges'] = list(self._batch_artwork_drafts)
+            self.setOption('metadataBatchRows', [item for item in rows if item is not row])
+        elif action == 'metadata_batch_rename':
+            self.rename_metadata_batch_file(row, params.get('name', ''))
+        elif row.get('error'):
+            return
+        elif action == 'metadata_batch_play':
+            if self.player.active and self.preview_kind == 'metadata_batch' and self.preview_source == source and 'start' not in params:
+                self.stop_preview()
+                return
+            duration = min(86400.0, float(row['record'].get('duration') or 0))
+            if duration <= 0:
+                raise ValueError(tr('Não foi possível ler a duração do áudio.'))
+            start = max(0.0, min(float(params.get('start', 0)), duration - min(.1, duration)))
+            if self.bridge.state.get('playing') and not self.bridge.state.get('paused'):
+                self.bridge.playPause()
+            self.stop_preview()
+            self.start_preview(source, 'metadata_batch', start=start, duration=duration - start, full_track=True)
+        elif action == 'metadata_batch_copy':
+            self.run_task('audio_tags_copy', {'source': source}, self.store_metadata_clipboard)
+        elif action == 'metadata_batch_paste':
+            from tag_transfer import decode
+
+            self._metadata_batch_transfer = decode(self.metadata_clipboard_text())
+            self.options['metadataBatchClipboardFields'] = self._metadata_batch_transfer['tags']
+            self.setOption('metadataBatchPaste', True)
+        elif action in ('metadata_batch_identify_name', 'metadata_batch_identify_audio'):
+            self.identify_metadata_batch_file(row, by_audio=action.endswith('_audio'))
+
+    def rename_metadata_batch_file(self, row, name):
+        from PySide6.QtCore import QFile
+
+        if self.choice or any(key in self.tasks for key in ('metadata_batch_read', 'metadata_undo', 'metadata_changes_preview', 'audio_edit')):
+            raise ValueError(tr('Aguarde a operação atual ou cancele.'))
+        source = Path(row['source'])
+        name = str(name).strip()
+        if (not name or name.endswith('.') or any(c in '<>:"/\\|?*' or ord(c) < 32 for c in name)
+                or (hasattr(os.path, 'isreserved') and os.path.isreserved(name + source.suffix))):
+            raise ValueError(tr('Nome de arquivo inválido.'))
+        target = source.with_name(name + source.suffix)
+        if source.name == target.name:
+            return
+        if self.preview_kind == 'metadata_batch' and self.preview_source == str(source):
+            self.stop_preview()
+        if source == target and os.name == 'nt':
+            # Windows can change only the case without replacing another entry.
+            source.rename(target)
+        elif not QFile.rename(str(source), str(target)):
+            raise ValueError(tr('Não foi possível renomear. Verifique se o nome já existe ou se o arquivo está em uso.'))
+        previous, updated = str(source), str(target)
+        matches = self.options['metadataBatchMatches']
+        if previous in matches:
+            matches[updated] = matches.pop(previous)
+        if previous in self._batch_artwork_drafts:
+            self._batch_artwork_drafts[updated] = self._batch_artwork_drafts.pop(previous)
+            self.options['metadataBatchArtworkChanges'] = list(self._batch_artwork_drafts)
+        self.options['metadataBatchRename'] = {'source': previous, 'target': updated}
+        self.setOption('metadataBatchRows', [
+            dict(item, source=updated, filename=target.name) if item is row else item
+            for item in self.options['metadataBatchRows']
+        ])
+        self.setOption('metadataBatchRename', {})
+        self.load_metadata_batch([updated])
+        editor_sources = self.options['metadataSources']
+        if previous in editor_sources:
+            self.accept_files('metadata', [updated if path == previous else path for path in editor_sources])
+
+    def identify_metadata_batch_file(self, row, *, by_audio):
+        from audio_library import FIELDS
+        from catalog_match import picker_event
+
+        source = row['source']
+        action = 'audio_identify' if by_audio else 'audio_name_search'
+        title = tr('Identificar pelo áudio' if by_audio else 'Identificar pelo nome')
+
+        def stage(result):
+            if not any(item['source'] == source for item in self.options['metadataBatchRows']):
+                return
+            self.setOption('metadataBatchMatches', {
+                **self.options['metadataBatchMatches'],
+                source: dict(changes={
+                    key: value for key, value in result.get('changes', result).items() if key in FIELDS
+                }, cover_url=result.get('cover_url') or result.get('cover') or ''),
+            })
+            self.notify(tr('Metadados prontos para revisar e salvar.'))
+
+        def found(result):
+            candidates = result['candidates'] if not by_audio else []
+            if by_audio and result:
+                identity = 'acoustid:' + str(result.get('_recording_id') or uuid.uuid4().hex)
+                candidates = [dict(result, id=identity, source_url=identity,
+                                   cover_url=result.get('cover') or result.get('cover_url') or '',
+                                   platform='AcoustID / MusicBrainz')]
+            if not candidates:
+                self.message.emit(title, tr('Nenhuma gravação correspondente foi encontrada.'))
+                return
+
+            def selected(reply):
+                chosen = next((item for item in candidates if item['source_url'] == reply.get('selected_id')), None)
+                if chosen is not None and not reply.get('cancel'):
+                    if by_audio:
+                        stage(chosen)
+                    else:
+                        self.run_task('audio_name_details', {'record': chosen}, stage)
+
+            event = dict(title=title, candidates=candidates) if by_audio else picker_event(result['anchor'], candidates)
+            self.present_choice(uuid.uuid4().hex, dict(event, type='choose_catalog'), selected)
+
+        self.run_task(action, dict(source=source, filename=row['filename']), found)
+
+    def metadata_batch_artwork(self, source):
+        self.cancel_task('metadata_batch_artwork')
+        self._batch_artwork = None
+        self.options.update(metadataBatchCover='', metadataBatchArtwork={})
+        self.optionsChanged.emit()
+        if source and any(row['source'] == source and not row.get('error') for row in self.options['metadataBatchRows']):
+            if source in self._batch_artwork_drafts:
+                self._batch_artwork = self._batch_artwork_drafts[source]
+                self.publish_batch_artwork()
+                return
+
+            def loaded(artwork):
+                self._batch_artwork = dict(artwork, source=source, index=next(
+                    (index for index, picture in enumerate(artwork['pictures']) if picture['type'] == 3), 0
+                ))
+                self.publish_batch_artwork()
+
+            self.run_task(
+                'metadata_batch_artwork',
+                {'source': source},
+                loaded,
+                background=True,
+            )
+
+    def publish_batch_artwork(self):
+        from batch_artwork import preview
+
+        artwork = self._batch_artwork
+        pictures, index = artwork['pictures'], artwork['index']
+        self.options.update(
+            metadataBatchCover=preview(pictures[index]) if pictures else '',
+            metadataBatchArtwork=dict(source=artwork['source'], family=artwork['family'], index=index,
+                                      items=[dict(type=p['type'], description=p['description']) for p in pictures],
+                                      draft=artwork['source'] in self._batch_artwork_drafts),
+            metadataBatchArtworkChanges=list(self._batch_artwork_drafts),
+        )
+        self.optionsChanged.emit()
+
+    def stage_batch_artwork(self, artwork, pictures, index):
+        if sum(len(picture['data']) for picture in pictures) > 14 * 1024 * 1024:
+            raise ValueError(tr('As capas excedem o limite de tamanho.'))
+        if artwork['family'] == 'id3' and len({picture['description'] for picture in pictures}) != len(pictures):
+            raise ValueError(tr('As capas ID3 precisam ter descrições diferentes.'))
+        artwork.update(pictures=pictures, index=max(0, min(index, len(pictures) - 1)))
+        self._batch_artwork_drafts[artwork['source']] = artwork
+        self.publish_batch_artwork()
+
+    def metadata_batch_cover_action(self, params):
+        import base64
+        import json
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QFileDialog, QInputDialog
+        from batch_artwork import from_file, image_bytes, image_url
+
+        artwork = self._batch_artwork
+        if not artwork or artwork['source'] != params.get('source'):
+            return
+        action = params.get('command')
+        pictures, index = list(artwork['pictures']), artwork['index']
+        picture = pictures[index] if pictures else None
+        clipboard = QGuiApplication.clipboard()
+        mime = 'application/vnd.onda.cover+json'
+        parent = None
+
+        if action == 'select':
+            requested = int(params.get('index', -1))
+            if 0 <= requested < len(pictures):
+                artwork['index'] = requested
+                self.publish_batch_artwork()
+            return
+        if action == 'discard':
+            self._batch_artwork_drafts.pop(artwork['source'], None)
+            self.options['metadataBatchArtworkChanges'] = list(self._batch_artwork_drafts)
+            self.metadata_batch_artwork(artwork['source'])
+            return
+        if action in ('add', 'replace'):
+            path, _ = QFileDialog.getOpenFileName(parent, tr('Escolher capa'), '', 'Imagens (*.png *.jpg *.jpeg)')
+            if not path:
+                return
+            added = from_file(path)
+            if action == 'replace' and picture:
+                pictures[index] = dict(picture, data=added['data'], mime=added['mime'])
+            else:
+                index = len(pictures)
+                if any(item['description'] == added['description'] for item in pictures):
+                    used = {item['description'] for item in pictures}
+                    added['description'] = next(str(number) for number in range(1, len(used) + 1) if str(number) not in used)
+                pictures.append(added)
+        elif action == 'paste':
+            data = clipboard.mimeData()
+            if data and data.hasFormat(mime):
+                try:
+                    raw = bytes(data.data(mime))
+                    if len(raw) > 14 * 1024 * 1024:
+                        raise ValueError()
+                    added = json.loads(raw)
+                    if not 0 <= added['type'] <= 20 or not isinstance(added['description'], str) or QImage.fromData(image_bytes(added)).isNull():
+                        raise ValueError()
+                except (ValueError, TypeError, KeyError):
+                    raise ValueError(tr('A área de transferência não contém uma capa válida.')) from None
+            else:
+                path = self.clipboard_image_path()
+                image = QImage(path) if path else clipboard.image()
+                if image.isNull():
+                    raise ValueError(tr('A área de transferência não contém uma capa válida.'))
+                encoded = QByteArray()
+                buffer = QBuffer(encoded)
+                buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+                if not image.save(buffer, 'PNG'):
+                    raise ValueError(tr('A área de transferência não contém uma capa válida.'))
+                added = dict(data=base64.b64encode(bytes(encoded)).decode('ascii'), mime='image/png', type=3, description='')
+            if picture:
+                pictures[index] = added
+            else:
+                pictures.append(added)
+        elif picture is None:
+            return
+        elif action in ('copy', 'cut'):
+            data = QMimeData()
+            data.setData(mime, json.dumps(picture).encode('utf-8'))
+            image = QImage.fromData(image_bytes(picture))
+            if not image.isNull():
+                data.setImageData(image)
+            clipboard.setMimeData(data)
+            if action == 'copy':
+                return
+            pictures.pop(index)
+        elif action == 'remove':
+            pictures.pop(index)
+        elif action == 'extract':
+            import mimetypes
+
+            extension = mimetypes.guess_extension(picture['mime']) or '.img'
+            name = Path(artwork['source']).stem + extension
+            path, _ = QFileDialog.getSaveFileName(parent, tr('Extrair capa'), name, f'*{extension}')
+            if path:
+                Path(path).write_bytes(image_bytes(picture))
+            return
+        elif action == 'type' and artwork['family'] != 'mp4':
+            kind = int(params['type'])
+            if not 0 <= kind <= 20:
+                return
+            pictures[index] = dict(picture, type=kind)
+        elif action == 'description' and artwork['family'] != 'mp4':
+            description, accepted = QInputDialog.getText(parent, tr('Definir descrição da capa'),
+                                                          tr('Descrição'), text=picture['description'])
+            if not accepted:
+                return
+            pictures[index] = dict(picture, description=description[:4096])
+        elif action == 'crop':
+            def cropped(result):
+                try:
+                    added = from_file(result['path'])
+                    if (self._batch_artwork is artwork and index < len(artwork['pictures'])
+                            and artwork['pictures'][index] is picture):
+                        pictures[index] = dict(picture, data=added['data'], mime=added['mime'])
+                        self.stage_batch_artwork(artwork, pictures, index)
+                finally:
+                    Path(result['path']).unlink(missing_ok=True)
+
+            self.run_task('cover_crop', dict(params, source=image_url(picture)), cropped)
+            return
+        else:
+            return
+        self.stage_batch_artwork(artwork, pictures, index)
+
+    def edit_metadata_batch(self, params):
+        from audio_library import FIELDS
+
+        selected = set(params.get('sources') or [])
+        sources = [
+            row['source'] for row in self.options['metadataBatchRows']
+            if row['source'] in selected and not row.get('error')
+        ]
+        if not sources:
+            raise ValueError(tr('Escolha um arquivo de áudio.'))
+        transfer = getattr(self, '_metadata_batch_transfer', None)
+        changes = {
+            key: str(value)
+            for key, value in dict(params.get('changes') or {}).items()
+            if key in FIELDS
+        }
+        if 'artists' in changes:
+            artists = changes['artists']
+            changes['artists'] = [value.strip() for value in artists.split(';') if value.strip()]
+        matches = self.options['metadataBatchMatches']
+        if transfer:
+            changes = dict(transfer['tags'], **changes)
+        cover_path = self.options['metadataBatchCoverPath']
+        drafts = self._batch_artwork_drafts
+        if not changes and not cover_path and not transfer and not any(source in matches or source in drafts for source in sources):
+            return
+        entries = []
+        for source in sources:
+            entry = dict(matches.get(source, {}), source=source)
+            if source in drafts:
+                entry.update(batch_artwork=drafts[source]['pictures'], artwork_signature=drafts[source]['signature'])
+            entries.append(entry)
+
+        def saved(result, chosen):
+            completed = {entry['path'] for entry in result.get('results', [result]) if entry.get('overwritten')}
+            for source in completed:
+                if '__cover__' in chosen['preview_selection'].get(source, []):
+                    drafts.pop(source, None)
+                elif source in drafts:
+                    stat = Path(source).stat()
+                    drafts[source]['signature'] = [stat.st_size, stat.st_mtime_ns]
+            self.options['metadataBatchArtworkChanges'] = list(drafts)
+            if self._batch_artwork and self._batch_artwork['source'] in completed:
+                self.metadata_batch_artwork(self._batch_artwork['source'])
+            self.load_metadata_batch(sources)
+
+        self.review_metadata_edit(
+            dict(
+                source=sources[0],
+                sources=entries,
+                changes=changes,
+                edit_metadata=True,
+                overwrite_original=bool(params.get('overwrite')),
+                normalize_volume=False,
+                cover_path=cover_path,
+                cover_url='',
+                lyrics_path='',
+                tag_transfer=transfer,
+                batch_actions={},
+            ),
+            on_saved=saved,
+        )
+
     @Slot(str, result=str)
     def positionText(self, value):
         from effects_export import position_text
@@ -4664,14 +5082,6 @@ class DesktopWorkspace(QObject):
         if not sources:
             raise ValueError('Escolha um arquivo de áudio.')
 
-        def copied(payload):
-            from tag_transfer import MIME, encode
-            from PySide6.QtCore import QMimeData
-
-            mime = QMimeData()
-            mime.setData(MIME, encode(payload).encode('utf-8'))
-            QGuiApplication.clipboard().setMimeData(mime)
-
         config = dict(
             source=sources[0],
             record=dict(self.options['metadata']),
@@ -4684,7 +5094,15 @@ class DesktopWorkspace(QObject):
             cover_url=self.options.get('metadataCoverUrl', ''),
             lyrics_path=self.options.get('lyrics_path', ''),
         )
-        self.run_task('audio_tags_copy', config, copied)
+        self.run_task('audio_tags_copy', config, self.store_metadata_clipboard)
+
+    def store_metadata_clipboard(self, payload):
+        from tag_transfer import MIME, encode
+        from PySide6.QtCore import QMimeData
+
+        mime = QMimeData()
+        mime.setData(MIME, encode(payload).encode('utf-8'))
+        QGuiApplication.clipboard().setMimeData(mime)
 
     def paste_metadata_tags(self):
         from tag_transfer import decode, cover_file
@@ -4879,6 +5297,14 @@ class DesktopWorkspace(QObject):
             else {}
         )
 
+        self.review_metadata_edit(config)
+
+    def review_metadata_edit(self, config, on_saved=None):
+        if self.choice or any(
+            key in self.tasks for key in ('metadata_undo', 'metadata_changes_preview', 'audio_edit')
+        ):
+            raise ValueError(tr('Aguarde a operação atual ou cancele.'))
+
         def reviewed(report):
             def selected(reply):
                 if reply.get('cancel'):
@@ -4896,6 +5322,8 @@ class DesktopWorkspace(QObject):
                     ).available()
                     self.optionsChanged.emit()
                     self.show_result(result)
+                    if on_saved:
+                        on_saved(result, chosen)
 
                 self.run_task('audio_edit', chosen, saved)
 
