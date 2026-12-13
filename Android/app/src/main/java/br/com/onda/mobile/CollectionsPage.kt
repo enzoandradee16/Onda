@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -383,7 +384,19 @@ import org.json.JSONObject
             ) {
                 listOf("Salvos", "Importar", "Spotify").forEachIndexed { index, label ->
                     Tab(selected = libraryTab == index, onClick = { libraryTab = index },
-                        text = { UiText(label) })
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (label == "Spotify") Icon(
+                                    painterResource(R.drawable.metadata_spotify),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                UiText(label)
+                            }
+                        })
                 }
             }
         }
@@ -600,6 +613,15 @@ import org.json.JSONObject
                                     filter = ""
                                     libraryTab = 1
                                 })
+                                val savedTracks = row.optJSONArray("tracks")?.objects().orEmpty()
+                                DropdownMenuItem(
+                                    text = { UiText("Baixar agora") },
+                                    enabled = !adding && savedTracks.isNotEmpty(),
+                                    onClick = {
+                                        menu = false
+                                        vm.queueCollection(savedTracks, options, row.optString("title", "Playlist"), true)
+                                    }
+                                )
                                 DropdownMenuItem(text = { UiText("Remover dos salvos") }, onClick = {
                                     menu = false
                                     libraryScope.launch {

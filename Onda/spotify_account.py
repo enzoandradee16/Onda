@@ -22,6 +22,10 @@ REDIRECT_URI = "http://127.0.0.1:8765/callback"
 SCOPES = "playlist-read-private playlist-read-collaborative"
 
 
+class SpotifyPlaylistAccessDenied(MetadataError):
+    """The authenticated API refused to read this playlist."""
+
+
 def token_request(data):
     try:
         with requests.post(
@@ -352,9 +356,11 @@ class SpotifyAccount:
                             raise MetadataError(
                                 'Spotify negou acesso à pesquisa. Confira o aplicativo no Spotify Developers e o usuário autorizado, ou reconecte sua conta.'
                             )
-                        raise MetadataError(
-                            "Spotify negou acesso: a playlist deve ser sua ou colaborativa. Confira também o usuário autorizado no Spotify Developers e o Premium do dono do app em modo de desenvolvimento. Você ainda pode importar um CSV."
-                        )
+                        if path.startswith("playlists/"):
+                            raise SpotifyPlaylistAccessDenied(
+                                "Spotify negou acesso: a playlist deve ser sua ou colaborativa. Confira também o usuário autorizado no Spotify Developers e o Premium do dono do app em modo de desenvolvimento. Você ainda pode importar um CSV."
+                            )
+                        raise MetadataError("O Spotify negou acesso ao catálogo.")
                     if response.status_code == 429:
                         delay = response.headers.get("Retry-After", "alguns")
                         delay = delay if str(delay).isdigit() else "alguns"

@@ -661,6 +661,12 @@ private fun DownloadsOrganization(
                     menu =
                         false
                 }) {
+                    if (item.state == "Concluído" && savedUri.isNotBlank()) {
+                        DropdownMenuItem(text = { UiText("Abrir pasta") }, onClick = {
+                            menu = false
+                            vm.openHistoryFolder(savedUri)
+                        })
+                    }
                     DropdownMenuItem(text = { UiText("Baixar agora") }, enabled = item.state == "Pendente", onClick = {
                         DownloadService.start(OndaStore.context, item.id)
                         menu =

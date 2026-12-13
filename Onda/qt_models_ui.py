@@ -102,7 +102,7 @@ class RowsModel(QAbstractListModel):
         if (
             all(identity is not None for identity in ids + old_ids)
             and len(set(ids)) == len(ids)
-            and len(set(old_ids)) == len(old_ids)
+            and len(existing := set(old_ids)) == len(old_ids)
         ):
             wanted = set(ids)
             index = len(self.rows) - 1
@@ -117,19 +117,15 @@ class RowsModel(QAbstractListModel):
                 del self.rows[index + 1 : last + 1]
                 self.endRemoveRows()
             for target, row in enumerate(rows):
-                found = next(
-                    (
-                        i
-                        for i in range(target, len(self.rows))
-                        if self.rows[i]['id'] == row['id']
-                    ),
-                    -1,
-                )
-                if found < 0:
+                identity = row['id']
+                if identity not in existing:
                     self.beginInsertRows(QModelIndex(), target, target)
                     self.rows.insert(target, row)
                     self.endInsertRows()
                 else:
+                    found = target
+                    while self.rows[found]['id'] != identity:
+                        found += 1
                     if found != target:
                         self.beginMoveRows(
                             QModelIndex(), found, found, QModelIndex(), target

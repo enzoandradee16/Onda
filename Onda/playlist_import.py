@@ -4,7 +4,7 @@ import json
 import re
 from urllib.parse import parse_qs, urlsplit
 
-from metadata import MetadataError, deezer_record
+from metadata import MetadataError, base_record, deezer_record
 from spotify_public import EmbedParser
 
 from playlist_options import DEFAULT_PLAYLIST_LIMIT, playlist_limit
@@ -61,14 +61,21 @@ def spotify_playlist(html, playlist_id, limit=LIMIT):
             if not match or uri in seen:
                 continue
             seen.add(uri)
-            rows.append(
-                {
-                    "title": row.get("title") or "Faixa Spotify",
-                    "artists": [row.get("subtitle") or ""],
-                    "source_url": "https://open.spotify.com/track/" + match[1],
-                    "duration_ms": row.get("duration"),
+            identity = match[1]
+            artist = row.get("subtitle")
+            title = row.get("title")
+            record = {
+                "title": title or "Faixa Spotify",
+                "artists": [artist.strip()] if isinstance(artist, str) and artist.strip() else [],
+                "source_url": "https://open.spotify.com/track/" + identity,
+                "duration_ms": row.get("duration"),
+            }
+            if record["artists"] and isinstance(title, str) and title.strip():
+                record = {
+                    **base_record("Spotify", identity, record["source_url"], "Spotify Embed público"),
+                    **record,
                 }
-            )
+            rows.append(record)
         if not rows:
             raise ValueError()
         images = (entity.get("visualIdentity") or {}).get("image") or []
@@ -189,7 +196,14 @@ def _load_playlist(url, client, limit=LIMIT, account=None, cancelled=lambda: Fal
         ):
             raise MetadataError("Use um link Spotify /playlist/ID.")
         if account is not None and account.connected:
-            return account.playlist(parts[1], limit=limit, cancelled=cancelled)
+            from spotify_account import SpotifyPlaylistAccessDenied
+
+            try:
+                return account.playlist(parts[1], limit=limit, cancelled=cancelled)
+            except SpotifyPlaylistAccessDenied:
+                pass
+        if cancelled():
+            raise MetadataError('Carregamento cancelado.')
         with client.request(
             "https://open.spotify.com/embed/playlist/" + parts[1]
         ) as response:

@@ -6,9 +6,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import org.json.JSONArray
@@ -149,15 +154,38 @@ import org.json.JSONObject
 
                 "choose_duplicate" -> {
                     UiText(event.optString("path").substringAfterLast('/'))
-                    listOf(
-                        "keep" to "Manter ambos",
-                        "replace" to "Substituir",
-                        "skip" to "Pular"
-                    ).forEach { (value, label) ->
-                        Toggle(
-                            label,
-                            value in selected
-                        ) { selected = setOf(value) }
+                    Column(Modifier.selectableGroup()) {
+                        listOf(
+                            "keep" to "Manter ambos",
+                            "replace" to "Substituir",
+                            "skip" to "Pular"
+                        ).forEach { (value, label) ->
+                            val checked = value in selected
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+                                    selected = checked,
+                                    role = Role.RadioButton,
+                                    onClick = { selected = setOf(value) }
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                RadioButton(selected = checked, onClick = null)
+                                UiText(label)
+                            }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                            value = rememberChoice,
+                            role = Role.Checkbox,
+                            onValueChange = { rememberChoice = it }
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Checkbox(checked = rememberChoice, onCheckedChange = null)
+                        UiText("Lembrar escolha")
                     }
                 }
 
@@ -389,7 +417,7 @@ import org.json.JSONObject
 
                     "choose_queue_duplicate" -> JSONObject().put("add", true)
 
-                    "choose_duplicate" -> JSONObject().put("choice", selected.first())
+                    "choose_duplicate" -> JSONObject().put("choice", selected.first()).put("remember_choice", rememberChoice)
 
                     "choose_media" -> JSONObject().put("selected_ids", JSONArray(selected.toList())).put(
                         "media_modes",

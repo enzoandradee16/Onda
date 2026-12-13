@@ -75,8 +75,8 @@ internal fun playbackEffectsActive(value: JSONObject): Boolean =
         value.optBoolean("enabled") && (value.optInt("speed", 85) != 100 || value.optInt("reverb", 25) != 0)
 
 internal fun playbackArtworkSide(size: String, narrow: Boolean): Int = when (size) {
-    "Muito pequeno" -> if (narrow) 36 else 40
-    "Pequeno" -> if (narrow) 48 else 56
+    "Muito pequeno" -> 0
+    "Pequeno" -> if (narrow) 46 else 52
     "Grande" -> if (narrow) 112 else 144
     else -> if (narrow) 72 else 88
 }
@@ -2498,43 +2498,67 @@ internal class JukeboxController(
                 model.optString("release_date").takeIf { it.isNotBlank() }?.let { record.put("release_date", it) }
             }
             val info = JSONObject().put("record", record).put("cover", model?.optString("media_cover").orEmpty())
-            val tinyCard = cardSize == "Muito pequeno"
+            val compact = cardSize == "Muito pequeno"
+            val (padding, coverGap, textGap) = when (cardSize) {
+                "Muito pequeno" -> Triple(6.dp, 6.dp, 1.dp)
+                "Pequeno" -> Triple(8.dp, 8.dp, 2.dp)
+                "Grande" -> Triple(16.dp, 14.dp, 6.dp)
+                else -> Triple(12.dp, 12.dp, 4.dp)
+            }
+            val textScale = when (cardSize) {
+                "Muito pequeno" -> .78f
+                "Pequeno" -> .85f
+                "Grande" -> 1.12f
+                else -> 1f
+            }
             val density = androidx.compose.ui.platform.LocalDensity.current
             CompositionLocalProvider(
                 androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(
-                    density.density, density.fontScale * if (tinyCard) .7f else 1f
+                    density.density, density.fontScale * textScale
                 )
             ) {
-                PlaybackCard(Modifier.testTag("effects-track-information"), contentPadding = if (tinyCard) 5.dp else 16.dp) {
+                PlaybackCard(Modifier.testTag("effects-track-information"), contentPadding = padding) {
                     BoxWithConstraints {
                         val coverSize = playbackArtworkSide(cardSize, maxWidth < 300.dp).dp
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(if (tinyCard) 5.dp else 14.dp)
+                            horizontalArrangement = Arrangement.spacedBy(coverGap)
                         ) {
-                            EffectsArtwork(info, Modifier.size(coverSize))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (tinyCard) 1.dp else 6.dp)) {
+                            if (coverSize > 0.dp) EffectsArtwork(info, Modifier.size(coverSize))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(textGap)) {
                                 Text(
                                     record.optString("title"),
-                                    style = if (tinyCard) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                    maxLines = 2,
+                                    maxLines = if (compact) 1 else 2,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    record.stringList("artists"),
-                                    style = if (tinyCard) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                )
-                                AlbumDateLabel(record)
-                                if (model ==
-                                    null
-                                ) TextButton(onClick = {
-                                    controller.playQueued(queuedTracks.indexOf(current))
-                                }) { UiText("Reproduzir") }
+                                val artists = record.stringList("artists")
+                                if (compact) {
+                                    val metadata = listOf(artists, albumReleaseText(record))
+                                        .filter { it.isNotBlank() }.joinToString(" · ")
+                                    if (metadata.isNotEmpty()) Text(
+                                        metadata,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                } else {
+                                    Text(
+                                        artists,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                    AlbumDateLabel(record)
+                                }
+                                if (model == null) TextButton(
+                                    onClick = { controller.playQueued(queuedTracks.indexOf(current)) },
+                                    contentPadding = PaddingValues(end = 12.dp)
+                                ) { UiText("Reproduzir") }
                             }
                         }
                     }

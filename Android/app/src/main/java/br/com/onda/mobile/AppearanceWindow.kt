@@ -17,6 +17,7 @@ import org.json.JSONObject
 /** Quick appearance controls share the same settings as the full settings page. */
 @Composable internal fun AppearanceWindow(close: () -> Unit) {
     val settings by OndaStore.settings.collectAsStateWithLifecycle()
+    val albumBackground = settings.optBoolean("album_player_background", true)
     fun put(key: String, value: Any) {
         OndaStore.saveSettings(JSONObject(OndaStore.settings.value.toString()).put(key, value))
     }
@@ -39,8 +40,20 @@ import org.json.JSONObject
                 ) {
                     put("theme", it)
                 }
-                AccentPreference(settings.optString("accent", "Verde-Água"), Modifier.testTag("appearance-accent")) {
-                    put("accent", it)
+                if (albumBackground) {
+                    UiText("O destaque acompanha a cor do álbum.")
+                } else {
+                    AccentPreference(settings.optString("accent", "Verde-Água"), Modifier.testTag("appearance-accent")) {
+                        put("accent", it)
+                    }
+                }
+                BackgroundPreference(settings.optString("theme_background")) { color ->
+                    val updated = JSONObject(OndaStore.settings.value.toString()).put("theme_background", color)
+                    if (color.isNotEmpty()) updated.put("album_player_background", false)
+                    OndaStore.saveSettings(updated)
+                }
+                Toggle("Usar a cor do álbum no fundo e no destaque", albumBackground) {
+                    put("album_player_background", it)
                 }
                 if (settings.optString("theme") ==
                     "Preto puro"

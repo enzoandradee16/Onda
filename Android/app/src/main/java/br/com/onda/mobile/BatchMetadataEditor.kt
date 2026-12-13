@@ -4,21 +4,35 @@ import androidx.compose.ui.draw.clip
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -29,6 +43,16 @@ import java.io.File
     val busy by vm.busy.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var sources by rememberSaveable { mutableStateOf(ArrayList(initialSources.distinct())) }
+    var excluded by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var names by remember { mutableStateOf(emptyMap<String, String>()) }
+    var includeSubfolders by rememberSaveable { mutableStateOf(true) }
+    var showEditor by rememberSaveable { mutableStateOf(false) }
+    var filter by rememberSaveable { mutableStateOf("") }
+    val fileScroll = rememberLazyListState()
+    val editorScroll = rememberScrollState()
+    val excludedSet = remember(excluded) { excluded.toHashSet() }
+    val targets = remember(sources, excludedSet) { sources.filterNot(excludedSet::contains) }
+    var folderScan by remember { mutableStateOf<Job?>(null) }
     var selected by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var fields by rememberSaveable(
         stateSaver = androidx.compose.runtime.saveable.Saver<Map<String, String>, String>(save = {
@@ -47,7 +71,15 @@ import java.io.File
     var preparing by remember { mutableStateOf(false) }
     var summary by rememberSaveable { mutableStateOf("") }
     var actions by rememberSaveable { mutableStateOf("{}") }
-    val locked = busy || preparing
+    val locked = busy || preparing || folderScan != null
+    fun replaceSources(files: List<String>, displayNames: Map<String, String> = emptyMap()) {
+        sources = ArrayList(files.distinct())
+        excluded = arrayListOf()
+        names = displayNames
+        filter = ""
+        recognized = JSONObject()
+        summary = ""
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             uris.forEach { uri ->
@@ -66,10 +98,46 @@ import java.io.File
                         }
                     }
             }
-            sources = ArrayList(uris.map { it.toString() }.distinct())
-            recognized = JSONObject()
-            summary = ""
+            replaceSources(uris.map(Uri::toString))
         }
+    }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) {
+            val recursive = includeSubfolders
+            folderScan = scope.launch {
+                try {
+                    val files = withContext(Dispatchers.IO) {
+                        val resolver = OndaStore.context.contentResolver
+                        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        runCatching {
+                            resolver.takePersistableUriPermission(tree, read or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        }.recoverCatching {
+                            resolver.takePersistableUriPermission(tree, read)
+                        }.getOrThrow()
+                        batchFolderFiles(tree, recursive)
+                    }
+                    replaceSources(files.keys.toList(), files)
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    vm.showNotice("Abrir pasta", uiExceptionMessage(error, "Escolha uma pasta de músicas acessível."))
+                } finally {
+                    folderScan = null
+                }
+            }
+        }
+    }
+    LaunchedEffect(sources) {
+        if (sources.all(names::containsKey)) return@LaunchedEffect
+        val known = names
+        val snapshot = sources
+        val resolved = withContext(Dispatchers.IO) {
+            snapshot.associateWith { value ->
+                ensureActive()
+                known[value] ?: runCatching { localAudioItem(Uri.parse(value)).title }
+                    .getOrDefault(Uri.parse(value).lastPathSegment.orEmpty())
+            }
+        }
+        names = resolved
     }
     val pickCover =
         rememberImageSourcePicker { uri ->
@@ -85,7 +153,7 @@ import java.io.File
         }
     }
     fun copyTags() {
-        val first = sources.firstOrNull() ?: return
+        val first = targets.firstOrNull() ?: return
         vm.importLocal(Uri.parse(first), "tag-copy", dialog = false) { file ->
             val output = MetadataClipboard.newCopyFile()
             val tags = JSONObject()
@@ -148,7 +216,7 @@ import java.io.File
     fun recognizeNames() {
         if (locked) return
         preparing = true
-        val snapshot = sources.toList()
+        val snapshot = targets
         scope.launch {
             try {
                 val entries = withContext(Dispatchers.IO) {
@@ -167,11 +235,11 @@ import java.io.File
                     JSONObject().put("entries", JSONArray(entries)),
                     dialog = false
                 ) nameResult@{ result ->
-                    if (sources.toList() != snapshot || result.optBoolean("cancelled")) return@nameResult
+                    if (result.optBoolean("cancelled")) return@nameResult
                     val matches = result.optJSONArray("matches")?.objects().orEmpty()
                     recognized = JSONObject().apply { matches.forEach { put(it.getString("identity"), it) } }
                     selected = arrayListOf()
-                    summary = "${matches.size}/${sources.size} · " + "Metadados prontos para revisar e salvar."
+                    summary = "${matches.size}/${snapshot.size} · " + "Metadados prontos para revisar e salvar."
                     matches.firstOrNull()?.optJSONObject("changes")?.let { tags ->
                         fields =
                             tags.keys().asSequence().associateWith { key ->
@@ -207,7 +275,7 @@ import java.io.File
             val imports = mutableListOf<File>()
             try {
                 val entries = withContext(Dispatchers.IO) {
-                    sources.filter {
+                    targets.filter {
                         selected.isNotEmpty() || hasBatchActions(JSONObject(actions)) || cover.isNotBlank() ||
                             transferPath.isNotBlank() ||
                             recognized.has(it)
@@ -275,9 +343,164 @@ import java.io.File
             }
         }
     }
-    Dialog(onDismissRequest = { if (!locked) close() }) {
-        Surface(shape = MaterialTheme.shapes.large) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.9f).padding(LayoutSpacing.inset)) {
+    val language = LocalUiLanguage.current
+    val visibleFiles = remember(sources, names, filter) {
+        val term = filter.trim()
+        sources.filter { (names[it] ?: Uri.parse(it).lastPathSegment.orEmpty()).contains(term, ignoreCase = true) }
+    }
+    val editor: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier) {
+            Column(
+                Modifier.weight(1f).verticalScroll(editorScroll),
+                verticalArrangement = Arrangement.spacedBy(LayoutSpacing.controls)
+            ) {
+                UiText(
+                    "Marque somente os campos que deseja alterar. Campos desmarcados serão preservados.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                BatchActionsControls(JSONObject(actions), !locked) { actions = it.toString() }
+                for ((key, label) in listOf(
+                    "artists" to "Artistas (separados por ;)", "album" to "Álbum",
+                    "genre" to "Gênero", "release_date" to "Data", "track_number" to "Faixa",
+                    "disc_number" to "Disco",
+                    "title" to "Música", "isrc" to "ISRC", "album_artist" to "Artista do álbum",
+                    "composer" to "Compositor"
+                )) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = key in selected,
+                            onCheckedChange = { checked ->
+                                selected =
+                                    ArrayList(if (checked) selected + key else selected - key)
+                            },
+                            enabled = !locked,
+                            modifier = Modifier.padding(
+                                end = LayoutSpacing.checkboxLabel
+                            ).a11yLabel(label)
+                        )
+                        OutlinedTextField(
+                            fields[key].orEmpty(),
+                            {
+                                fields = fields + (key to it)
+                            },
+                            label = { UiText(label) },
+                            enabled =
+                            key in selected && !locked,
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("batch-field-$key")
+                        )
+                    }
+                }
+                OutlinedButton(onClick = {
+                    pickCover()
+                }, enabled = !locked) { UiText("Aplicar uma capa aos arquivos") }
+                if (cover.isNotBlank()) {
+                    coil.compose.AsyncImage(
+                        model = File(cover),
+                        contentDescription = translateUi("Capa do álbum", LocalUiLanguage.current),
+                        modifier = Modifier.size(
+                            120.dp
+                        ).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    )
+                    TextButton(onClick = {
+                        File(cover).delete()
+                        cover = ""
+                    }, enabled = !locked) { UiText("Remover capa selecionada") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        overwrite,
+                        {
+                            overwrite = it
+                        },
+                        enabled = !locked,
+                        modifier = Modifier.padding(
+                            end = LayoutSpacing.checkboxLabel
+                        ).a11yLabel("Sobrescrever arquivo original")
+                    )
+                    UiText("Sobrescrever arquivo original")
+                }
+                UiText(
+                    if (overwrite) "Os arquivos originais selecionados serão substituídos." else "O arquivo original será preservado. Uma cópia será salva na pasta de destino.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (preparing && !busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (summary.isNotBlank()) UiText(summary)
+            }
+            Button(
+                onClick = { apply() },
+                enabled =
+                !locked && targets.size in 1..500 &&
+                    (
+                        selected.isNotEmpty() || hasBatchActions(JSONObject(actions)) || cover.isNotBlank() ||
+                            transferPath.isNotBlank() ||
+                            targets.any(recognized::has)
+                        ),
+                modifier = Modifier.fillMaxWidth().testTag("batch-apply")
+            ) {
+                UiText("Revisar e salvar")
+            }
+        }
+    }
+    val files: @Composable (Modifier, Boolean) -> Unit = { modifier, wide ->
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { picker.launch(arrayOf("audio/*", "application/ogg")) }, enabled = !locked) {
+                    UiText("Adicionar arquivos")
+                }
+                TextButton(onClick = { folderPicker.launch(null) }, enabled = !locked) { UiText("Abrir pasta") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                UiText("Incluir subpastas", Modifier.weight(1f))
+                Switch(includeSubfolders, { includeSubfolders = it }, Modifier.a11yLabel("Incluir subpastas"), enabled = !locked)
+            }
+            OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth(), singleLine = true,
+                placeholder = { UiText("Filtrar arquivos") })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = { excluded = ArrayList(excludedSet - visibleFiles.toSet()) },
+                    enabled = !locked && visibleFiles.any(excludedSet::contains)
+                ) { UiText("Selecionar visíveis") }
+                TextButton(onClick = { excluded = ArrayList(sources) }, enabled = !locked && targets.isNotEmpty()) {
+                    UiText("Limpar seleção")
+                }
+            }
+            if (folderScan != null) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                TextButton(onClick = { folderScan?.cancel() }) { UiText("Cancelar") }
+            }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = fileScroll) {
+                if (visibleFiles.isEmpty() && folderScan == null) item {
+                    UiText(if (sources.isEmpty()) "Escolha um arquivo de áudio." else "Nenhum arquivo encontrado")
+                }
+                items(visibleFiles, key = { it }) { source ->
+                    val name = names[source] ?: Uri.parse(source).lastPathSegment.orEmpty()
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = source !in excludedSet,
+                            onCheckedChange = { checked ->
+                                excluded = ArrayList(if (checked) excludedSet - source else excludedSet + source)
+                            },
+                            enabled = !locked,
+                            modifier = Modifier.a11yLabel(name)
+                        )
+                        Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            UiText(translateUi("{count} arquivos selecionados", language).replace("{count}", targets.size.toString()))
+            if (targets.size > 500) UiText("Selecione até 500 arquivos por lote.")
+            if (!wide) Button(onClick = { showEditor = true }, enabled = !locked && targets.size in 1..500,
+                modifier = Modifier.fillMaxWidth().testTag("batch-edit-selected")) { UiText("Editar selecionados") }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (!locked) { if (showEditor) showEditor = false else close() } },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().padding(LayoutSpacing.inset)) {
                 ToolHeading("Editar metadados em lote") {
                     var tagsMenu by remember { mutableStateOf(false) }
                     Box {
@@ -288,7 +511,7 @@ import java.io.File
                             DropdownMenuItem(
                                 text = { UiText("Identificar pelo nome") },
                                 enabled =
-                                !locked && sources.isNotEmpty(),
+                                !locked && targets.size in 1..500,
                                 onClick = {
                                     tagsMenu = false
                                     recognizeNames()
@@ -296,7 +519,7 @@ import java.io.File
                             )
                             DropdownMenuItem(text = {
                                 UiText("Copiar tags")
-                            }, enabled = !locked && sources.isNotEmpty(), onClick = {
+                            }, enabled = !locked && targets.isNotEmpty(), onClick = {
                                 tagsMenu =
                                     false
                                 copyTags()
@@ -311,99 +534,39 @@ import java.io.File
                         }
                     }
                 }
-                Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(LayoutSpacing.controls)
-                ) {
-                    UiText("${sources.size} arquivos selecionados")
-                    OutlinedButton(onClick = {
-                        picker.launch(arrayOf("audio/*", "application/ogg"))
-                    }, enabled = !locked) { UiText("Escolher vários arquivos de áudio") }
-                    UiText(
-                        "Marque somente os campos que deseja alterar. Campos desmarcados serão preservados.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    BatchActionsControls(JSONObject(actions), !locked) { actions = it.toString() }
-                    for ((key, label) in listOf(
-                        "artists" to "Artistas (separados por ;)", "album" to "Álbum",
-                        "genre" to "Gênero", "release_date" to "Data", "track_number" to "Faixa",
-                        "disc_number" to "Disco",
-                        "title" to "Música", "isrc" to "ISRC", "album_artist" to "Artista do álbum",
-                        "composer" to "Compositor"
-                    )) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = key in selected,
-                                onCheckedChange = { checked ->
-                                    selected =
-                                        ArrayList(if (checked) selected + key else selected - key)
-                                },
-                                enabled = !locked,
-                                modifier = Modifier.padding(
-                                    end = LayoutSpacing.checkboxLabel
-                                ).a11yLabel(label)
-                            )
-                            OutlinedTextField(
-                                fields[key].orEmpty(),
-                                {
-                                    fields = fields + (key to it)
-                                },
-                                label = { UiText(label) },
-                                enabled =
-                                key in selected && !locked,
-                                singleLine = true,
-                                modifier = Modifier.weight(1f).testTag("batch-field-$key")
-                            )
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    if (maxWidth >= 660.dp) {
+                        val windowWidth = maxWidth
+                        val density = LocalDensity.current
+                        var sidebar by rememberSaveable { mutableFloatStateOf(320f) }
+                        val maximum = (windowWidth - 320.dp).value
+                        val editorWidth = sidebar.coerceIn(260f, maximum)
+                        Row(Modifier.fillMaxSize()) {
+                            editor(Modifier.width(editorWidth.dp).fillMaxHeight())
+                            Box(
+                                Modifier.padding(horizontal = 4.dp).width(20.dp).fillMaxHeight()
+                                    .testTag("batch-editor-divider")
+                                    .draggable(
+                                        orientation = Orientation.Horizontal,
+                                        state = rememberDraggableState { delta ->
+                                            sidebar = (sidebar.coerceIn(260f, maximum) + with(density) { delta.toDp().value })
+                                                .coerceIn(260f, maximum)
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(Modifier.width(2.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
+                            }
+                            files(Modifier.weight(1f).fillMaxHeight(), true)
                         }
+                    } else if (showEditor) {
+                        Column(Modifier.fillMaxSize()) {
+                            TextButton(onClick = { showEditor = false }, enabled = !locked) { UiText("Voltar aos arquivos") }
+                            editor(Modifier.weight(1f).fillMaxWidth())
+                        }
+                    } else {
+                        files(Modifier.fillMaxSize(), false)
                     }
-                    OutlinedButton(onClick = {
-                        pickCover()
-                    }, enabled = !locked) { UiText("Aplicar uma capa aos arquivos") }
-                    if (cover.isNotBlank()) {
-                        coil.compose.AsyncImage(
-                            model = File(cover),
-                            contentDescription = translateUi("Capa do álbum", LocalUiLanguage.current),
-                            modifier = Modifier.size(
-                                120.dp
-                            ).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                        )
-                        TextButton(onClick = {
-                            File(cover).delete()
-                            cover = ""
-                        }, enabled = !locked) { UiText("Remover capa selecionada") }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            overwrite,
-                            {
-                                overwrite = it
-                            },
-                            enabled = !locked,
-                            modifier = Modifier.padding(
-                                end = LayoutSpacing.checkboxLabel
-                            ).a11yLabel("Sobrescrever arquivo original")
-                        )
-                        UiText("Sobrescrever arquivo original")
-                    }
-                    UiText(
-                        if (overwrite) "Os arquivos originais selecionados serão substituídos." else "O arquivo original será preservado. Uma cópia será salva na pasta de destino.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    if (preparing && !busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (summary.isNotBlank()) UiText(summary)
-                }
-                Button(
-                    onClick = { apply() },
-                    enabled =
-                    !locked && sources.size in 1..500 &&
-                        (
-                            selected.isNotEmpty() || hasBatchActions(JSONObject(actions)) || cover.isNotBlank() ||
-                                transferPath.isNotBlank() ||
-                                recognized.length() > 0
-                            ),
-                    modifier = Modifier.fillMaxWidth().testTag("batch-apply")
-                ) {
-                    UiText("Revisar e salvar")
                 }
                 TextButton(onClick = close, enabled = !locked, modifier = Modifier.align(Alignment.End)) {
                     UiText("Fechar")
@@ -412,3 +575,36 @@ import java.io.File
         }
     }
 }
+
+private suspend fun batchFolderFiles(tree: Uri, recursive: Boolean): Map<String, String> =
+    kotlinx.coroutines.coroutineScope {
+        val resolver = OndaStore.context.contentResolver
+        val root = DocumentsContract.getTreeDocumentId(tree)
+        val pending = ArrayDeque(listOf(root))
+        val visited = mutableSetOf<String>()
+        val files = mutableMapOf<String, String>()
+        val extensions = setOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "aiff", "ape", "alac")
+        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
+        while (pending.isNotEmpty()) {
+            ensureActive()
+            val directory = pending.removeFirst()
+            if (!visited.add(directory)) continue
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, directory)
+            val cursor = resolver.query(children, columns, null, null, null)
+                ?: error("Escolha uma pasta de músicas acessível.")
+            cursor.use {
+                while (it.moveToNext()) {
+                    ensureActive()
+                    val id = it.getString(0)
+                    val name = it.getString(1).orEmpty()
+                    val mime = it.getString(2).orEmpty()
+                    if (mime == Document.MIME_TYPE_DIR) {
+                        if (recursive) pending.addLast(id)
+                    } else if (mime.startsWith("audio/") || name.substringAfterLast('.', "").lowercase() in extensions) {
+                        files[DocumentsContract.buildDocumentUriUsingTree(tree, id).toString()] = name
+                    }
+                }
+            }
+        }
+        files.entries.sortedBy { it.value.lowercase() }.associate { it.key to it.value }
+    }

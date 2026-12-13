@@ -605,19 +605,23 @@ object OndaStore {
         activity: String? = null,
         output: Uri? = null
     ) {
-        val previous = items.value.firstOrNull { it.id == id } ?: return
+        val queue = items.value
+        val index = queue.indexOfFirst { it.id == id }
+        if (index < 0) return
+        val previous = queue[index]
         if (previous.state == state && (progress == null || progress == previous.progress) &&
             (message == null || message == previous.message) &&
             (activity == null || activity == previous.activity) && output == null
         ) return
         val checkpoint = (progress ?: previous.progress).coerceIn(0f, 100f)
+        val inProgress = state == "Baixando" || state == "Aguardando escolha"
         val saveCheckpoint =
             state != previous.state || kotlin.math.abs(
                 checkpoint - previous.config.optDouble("_resume_progress", 0.0)
             ) >= 5
         val updatedConfig = if (saveCheckpoint || output != null) copyJsonObject(previous.config).put("_resume_progress", checkpoint).put(
             "_interrupted",
-            state in listOf("Baixando", "Aguardando escolha") ||
+            inProgress ||
                 state == "Pendente" && previous.config.optBoolean("_interrupted")
         ).apply {
             if (state == "Concluído" && output != null) put("_download_output_uri", output.toString())
@@ -628,21 +632,15 @@ object OndaStore {
             arrayOf(updatedConfig.toString(), state, id)
         )
         if (previous.state != "Concluído" && state == "Concluído") queueTiming.recordCompletion()
-        items.value =
-            items.value.map {
-                if (it.id ==
-                    id
-                ) it.copy(
-                    config = updatedConfig,
-                    state = state,
-                    progress = progress ?: it.progress,
-                    message =
-                    message ?: it.message,
-                    activity = if (state in
-                        listOf("Baixando", "Aguardando escolha")
-                    ) activity ?: it.activity else ""
-                ) else it
-            }
+        items.value = queue.toMutableList().apply {
+            this[index] = previous.copy(
+                config = updatedConfig,
+                state = state,
+                progress = progress ?: previous.progress,
+                message = message ?: previous.message,
+                activity = if (inProgress) activity ?: previous.activity else ""
+            )
+        }
     }
 
     @Synchronized fun rename(id: String, title: String) {
@@ -874,6 +872,14 @@ object OndaStore {
 
     @Synchronized fun answer(value: JSONObject) {
         question.value?.let {
+            if (it.event.optString("type") == "choose_duplicate" &&
+                value.optBoolean("remember_choice") && !value.optBoolean("cancel")
+            ) {
+                val choice = value.optString("choice")
+                if (choice in setOf("keep", "replace", "skip")) {
+                    saveSettings(JSONObject(settings.value.toString()).put("duplicate_policy", choice))
+                }
+            }
             if (it.callback !=
                 null
             ) it.callback.invoke(value) else MobileEngine.reply(it.identity, value)

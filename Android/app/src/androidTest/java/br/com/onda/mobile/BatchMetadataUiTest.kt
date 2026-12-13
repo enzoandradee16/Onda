@@ -42,13 +42,9 @@ class BatchMetadataUiTest {
                 compose.runOnIdle { OndaStore.saveSettings(JSONObject(before.toString()).put("language", language)) }
                 metadata()
                 compose.onNodeWithText(translateUi("Editar metadados em lote", language)).performClick()
-                compose.onNodeWithText(
-                    translateUi(
-                        "Marque somente os campos que deseja alterar. Campos desmarcados serão preservados.",
-                        language
-                    )
-                ).assertIsDisplayed()
-                compose.onNodeWithTag("batch-apply").assertIsNotEnabled()
+                compose.onNodeWithText(translateUi("Abrir pasta", language)).assertIsDisplayed()
+                compose.onNodeWithContentDescription(translateUi("Incluir subpastas", language)).assertIsOn()
+                compose.onNodeWithTag("batch-edit-selected").assertIsNotEnabled()
                 compose.onNodeWithText(translateUi("Fechar", language)).performClick()
             }
         } finally {
@@ -95,8 +91,12 @@ class BatchMetadataUiTest {
         try {
             metadata()
             compose.onNodeWithText("Editar metadados em lote").performClick()
-            compose.onNodeWithText("Escolher vários arquivos de áudio").performClick()
+            compose.onNodeWithText("Adicionar arquivos").performClick()
             compose.onNodeWithText("2 arquivos selecionados").assertIsDisplayed()
+            compose.onNodeWithContentDescription("batch-ui-b.mp3").performClick()
+            compose.onNodeWithText("1 arquivos selecionados").assertIsDisplayed()
+            compose.onNodeWithText("Selecionar visíveis").performClick()
+            compose.onNodeWithTag("batch-edit-selected").performClick()
             compose.onNodeWithContentDescription("Álbum").performClick()
             compose.onNodeWithTag("batch-field-album").performScrollTo().performTextReplacement("Batch UI Album")
             compose.onNodeWithTag("batch-apply").performClick()

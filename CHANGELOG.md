@@ -1,5 +1,11 @@
 # Histórico de versões
 
+## 1.3.2 — 2026-12-04
+
+- Melhora a edição de metadados em lote e a página Coleção no Windows e no Android.
+- Corrige a navegação durante a busca no Reprodutor do Windows.
+- Ajusta o cartão de reprodução e a navegação do Jukebox no Android.
+
 ## 1.3.1 — 2026-11-26
 
 - Repetição por trecho com marcadores arrastáveis e integração com o Jukebox.

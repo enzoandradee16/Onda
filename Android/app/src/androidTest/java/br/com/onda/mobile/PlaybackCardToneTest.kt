@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(dir=folder) as temp:
 """.trimIndent(), scope)
     }
 
-    @Test fun verySmallShrinksEntirePlaybackCard() {
+    @Test fun eachSizeShrinksPlaybackCardAndMetadataTogether() {
         val store = androidx.lifecycle.ViewModelStore()
         OndaStore.initialize(context)
         MobileEngine.initialize(context)
@@ -62,21 +62,38 @@ with tempfile.TemporaryDirectory(dir=folder) as temp:
             vm.jukebox.clearPlaybackQueue()
             vm.jukebox.state.value = JukeboxState(title = "Compact track", model = JSONObject()
                 .put("media_artist", "Sample artist").put("album", "Sample album").put("release_date", "2001-03-12"))
-            OndaStore.saveSettings(JSONObject(saved.toString()).put("playback_card_size", "Pequeno"))
+            OndaStore.saveSettings(JSONObject(saved.toString()).put("playback_card_size", "Grande"))
         }
         try {
             compose.setContent { MaterialTheme { PlaybackPage(vm) } }
-            compose.onNodeWithTag("effects-track-information").assertExists()
-            val small = compose.onNodeWithTag("effects-track-information").fetchSemanticsNode().boundsInRoot.height
-            compose.runOnIdle {
-                OndaStore.saveSettings(JSONObject(saved.toString()).put("playback_card_size", "Muito pequeno"))
+            fun height(tag: String) =
+                compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.height
+            val labels = listOf("Compact track", "Sample artist", "Sample album")
+            fun textHeights() = labels.map {
+                compose.onNodeWithText(it, substring = true).fetchSemanticsNode().boundsInRoot.height
             }
-            compose.waitUntil(5000) {
-                compose.onNodeWithTag("effects-track-information").fetchSemanticsNode().boundsInRoot.height < small * .7f
+            val card = "effects-track-information"
+            var cardHeight = height(card)
+            var metadataHeights = textHeights()
+            for (size in listOf("Padrão", "Pequeno", "Muito pequeno")) {
+                compose.runOnIdle {
+                    OndaStore.saveSettings(JSONObject(saved.toString()).put("playback_card_size", size))
+                }
+                val nextHeight = height(card)
+                val nextMetadataHeights = textHeights()
+                assertTrue("Card height for $size", nextHeight < cardHeight)
+                assertTrue("Metadata heights for $size", nextMetadataHeights.zip(metadataHeights).all { (new, old) ->
+                    new < old
+                })
+                cardHeight = nextHeight
+                metadataHeights = nextMetadataHeights
             }
-            compose.onNodeWithText("Compact track").assertExists()
-            compose.onNodeWithText("Sample artist").assertExists()
-            compose.onNodeWithText("Sample album").assertExists()
+            val metadata = compose.onNodeWithText("Sample artist · Sample album", substring = true)
+            for (node in listOf(compose.onNodeWithText("Compact track"), metadata)) {
+                val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                assertEquals(1, layouts.single().layoutInput.maxLines)
+            }
         } finally {
             compose.runOnUiThread { vm.jukebox.stop(); store.clear() }
             OndaStore.saveSettings(saved)
@@ -104,8 +121,8 @@ with tempfile.TemporaryDirectory(dir=folder) as temp:
             compose.onNodeWithText("Muito pequeno").performClick()
             compose.runOnIdle {
                 assertEquals("Muito pequeno", OndaStore.settings.value.getString("playback_card_size"))
-                assertTrue(playbackArtworkSide("Muito pequeno", true) < playbackArtworkSide("Pequeno", true))
-                assertTrue(playbackArtworkSide("Muito pequeno", false) < playbackArtworkSide("Pequeno", false))
+                assertEquals(0, playbackArtworkSide("Muito pequeno", true))
+                assertEquals(0, playbackArtworkSide("Muito pequeno", false))
             }
             compose.onNodeWithTag("playback-main-card-size").performClick()
             compose.onNodeWithText("Grande").performClick()
