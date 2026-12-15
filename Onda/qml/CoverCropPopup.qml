@@ -28,10 +28,6 @@ Popup {
         if (listenToEditor) workspace.invoke("apply_cover_crop", parameters);
     }
     background: Card { tintPopup: true }
-    Connections {
-        target: crop.listenToEditor ? workspace : null
-        function onCropRequested() { crop.openCrop(); }
-    }
     contentItem: ColumnLayout {
         spacing: Math.round(16 * bridge.spacing)
         Label {

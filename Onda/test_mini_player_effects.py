@@ -25,7 +25,7 @@ class MiniVisualEffectsTests(unittest.TestCase):
 
     def test_album_background_crossfades_without_blanking_and_releases_old_cover(self):
         from PIL import Image
-        from PySide6.QtCore import QObject, QMetaObject, QUrl
+        from PySide6.QtCore import QObject, QUrl
 
         first = Path(self.temp.name) / 'first.png'
         second = Path(self.temp.name) / 'second.png'
@@ -33,8 +33,7 @@ class MiniVisualEffectsTests(unittest.TestCase):
         Image.new('RGB', (768, 768), '#305090').save(second)
         self.ws.setSetting('qt_animations', True)
         self.bridge.update_state(cover=QUrl.fromLocalFile(str(first)).toString())
-        mini = self.window.findChild(QObject, 'miniPlayer')
-        QMetaObject.invokeMethod(mini, 'show')
+        mini = fixtures.open_miniplayer(self.window)
         for _ in range(12):
             self.settle()
         canvas = mini.findChild(QObject, 'miniBackgroundCanvas')
@@ -54,11 +53,10 @@ class MiniVisualEffectsTests(unittest.TestCase):
         )
 
     def test_music_pulse_and_master_switch(self):
-        from PySide6.QtCore import QObject, QMetaObject
+        from PySide6.QtCore import QObject
 
         self.ws.setSetting('qt_animations', True)
-        mini = self.window.findChild(QObject, 'miniPlayer')
-        QMetaObject.invokeMethod(mini, 'show')
+        mini = fixtures.open_miniplayer(self.window)
         for _ in range(4):
             self.settle()
         self.assertTrue(self.bridge._mini_active)

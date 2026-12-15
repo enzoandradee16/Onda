@@ -32,16 +32,10 @@ Popup {
         });
     }
     background: Card { tintPopup: true }
-    Connections {
-        target: workspace
-        function onChoiceChanged() {
-            if (workspace.choice.type === "choose_download_format") {
-                dialog.formatIndex = Math.max(0, dialog.formatCodes.indexOf(workspace.choice.mode));
-                dialog.quality = (workspace.choice.savedQualities || {})[dialog.selectedFormat] || "";
-                dialog.open();
-            } else
-                dialog.close();
-        }
+    function openChoice() {
+        formatIndex = Math.max(0, formatCodes.indexOf(decision.mode));
+        quality = (decision.savedQualities || {})[selectedFormat] || "";
+        open();
     }
     contentItem: OndaScrollView {
         id: scroll

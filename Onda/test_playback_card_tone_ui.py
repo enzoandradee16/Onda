@@ -87,9 +87,11 @@ class PlaybackCardToneTests(unittest.TestCase):
 
         window = self.case.window
         button = window.findChild(QObject, 'playbackLyricsButton')
-        popup = window.findChild(QObject, 'lyricsWindow')
+        self.assertIsNone(window.findChild(QObject, 'lyricsWindow'))
         point = button.mapToScene(QPointF(button.width() / 2, button.height() / 2))
         for visible in (True, False):
             QTest.mouseClick(window, Qt.MouseButton.LeftButton, pos=point.toPoint())
             self.case.settle()
+            popup = window.findChild(QObject, 'lyricsWindow')
+            self.assertIsNotNone(popup)
             self.assertEqual(popup.property('visible'), visible)

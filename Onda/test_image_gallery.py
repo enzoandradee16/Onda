@@ -125,11 +125,11 @@ class ImageGalleryTests(unittest.TestCase):
                 self.assertNotEqual(current, previous)
                 with Image.open(QUrl(current.split('?')[0]).toLocalFile()) as output:
                     self.assertEqual(output.getpixel((0, 0))[3], 100)
-                self.assertFalse(self.find('imageGalleryPopup').property('opened'))
+                self.assertIsNone(self.find('imageGalleryPopup'))
                 previous = current
             self.ws.setSetting('image_remove_background', False)
             self.wait(lambda: self.ws.options['imagePreview'] != previous)
-            self.assertFalse(self.find('imageGalleryPopup').property('opened'))
+            self.assertIsNone(self.find('imageGalleryPopup'))
 
     def test_paste_accepts_explorer_file_urls_and_quoted_file_paths(self):
         from PySide6.QtCore import QMimeData, QUrl
@@ -154,7 +154,7 @@ class ImageGalleryTests(unittest.TestCase):
             != QUrl.fromLocalFile(str(paths[1])).toString()
         )
         self.assertEqual(Path(self.ws.options['imageSource']), paths[1])
-        self.assertFalse(self.find('imageGalleryPopup').property('opened'))
+        self.assertIsNone(self.find('imageGalleryPopup'))
         clipboard.clear()
         self.assertFalse(self.ws.clipboardHasImage())
 

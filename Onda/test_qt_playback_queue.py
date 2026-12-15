@@ -7,6 +7,20 @@ from pathlib import Path
 from unittest.mock import patch
 
 
+def open_miniplayer(window):
+    from PySide6.QtCore import QObject, QMetaObject
+
+    button = window.findChild(QObject, 'floatingPlayerButton')
+    if not button.isVisible():
+        button = window.findChild(QObject, 'compactFloatingPlayerButton')
+    if not QMetaObject.invokeMethod(button, 'clicked'):
+        raise AssertionError('O botão do miniplayer não respondeu.')
+    player = window.findChild(QObject, 'miniPlayer')
+    if player is None or not player.isVisible():
+        raise AssertionError('O miniplayer não abriu.')
+    return player
+
+
 @unittest.skipUnless(os.environ.get('ONDA_QT_TESTS'), 'Optional Qt desktop tests')
 class PlaybackQueueDrawerTests(unittest.TestCase):
     def test_main_playback_view_is_created_on_demand_and_then_retained(self):

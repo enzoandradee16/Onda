@@ -16,21 +16,13 @@ Popup {
     property var selection: ({})
     readonly property var report: workspace.choice
     background: Card { tintPopup: true }
-    Connections {
-        target: workspace
-        function onChoiceChanged() {
-            if (workspace.choice.type === "review_metadata_changes" && workspace.choice.identity) {
-                var values = {};
-                (workspace.choice.entries || []).forEach(function (row, index) {
-                    values[String(index)] = row.fields.map(function (field) {
-                        return field.key;
-                    });
-                });
-                popup.selection = values;
-                popup.open();
-            } else
-                popup.close();
-        }
+    function openChoice() {
+        const values = {};
+        (report.entries || []).forEach((row, index) => {
+            values[String(index)] = row.fields.map(field => field.key);
+        });
+        selection = values;
+        open();
     }
     function toggle(row, key, checked) {
         var values = Object.assign({}, selection);

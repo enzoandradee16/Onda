@@ -42,7 +42,7 @@ class MiniBackdropTests(unittest.TestCase):
 
     def test_swirl_changes_rendered_pixels_and_stops_when_hidden(self):
         from PIL import Image, ImageDraw
-        from PySide6.QtCore import QObject, QMetaObject, QUrl
+        from PySide6.QtCore import QObject, QUrl
 
         source = Path(self.temp.name) / 'cover.png'
         image = Image.new('RGB', (768, 768), '#152745')
@@ -53,8 +53,7 @@ class MiniBackdropTests(unittest.TestCase):
         self.bridge.persist({'qt_animations': True})
         self.bridge.appearanceChanged.emit()
         self.bridge.update_state(cover=QUrl.fromLocalFile(str(source)).toString())
-        mini = self.window.findChild(QObject, 'miniPlayer')
-        QMetaObject.invokeMethod(mini, 'show')
+        mini = fixtures.open_miniplayer(self.window)
         for _ in range(16):
             self.settle()
         backdrop = mini.findChild(QObject, 'miniSwirlBackdrop')

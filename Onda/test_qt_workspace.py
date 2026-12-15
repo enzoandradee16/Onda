@@ -131,6 +131,42 @@ class NativeDesktopTests(unittest.TestCase):
             'https://developer.spotify.com/dashboard',
         )
 
+    def test_spotify_account_is_created_on_connect_without_a_saved_session(self):
+        self.assertIsNone(self.ws.account)
+        self.assertFalse(self.ws.activity['spotifyConnected'])
+        self.assertIsNone(self.ws.config()['_account'])
+        self.ws.settings['spotify_client_id'] = 'public-client-id'
+        with (
+            patch('spotify_account.SpotifyAccount') as account,
+            patch.object(self.ws, 'run_task') as run,
+        ):
+            account.return_value.connected = False
+            self.ws.invoke('spotify_connect', {})
+            account.assert_called_once_with(
+                self.store.path.with_name('spotify-account.dpapi')
+            )
+            run.assert_called_once()
+            self.assertIs(self.ws.config()['_account'], account.return_value)
+            self.assertIs(self.ws.title_lookup.spotify_account, account.return_value)
+
+    def test_saved_spotify_account_is_available_at_startup(self):
+        from qt_jukebox_ui import JukeboxBridge
+        from qt_workspace_ui import DesktopWorkspace
+
+        account_file = self.store.path.with_name('spotify-account.dpapi')
+        account_file.touch()
+        bridge = JukeboxBridge(self.store)
+        with patch('spotify_account.SpotifyAccount') as account:
+            account.return_value.connected = True
+            workspace = DesktopWorkspace(bridge)
+            try:
+                account.assert_called_once_with(account_file)
+                self.assertTrue(workspace.activity['spotifyConnected'])
+                self.assertIs(workspace.title_lookup.spotify_account, account.return_value)
+            finally:
+                workspace.shutdown()
+                bridge.shutdown()
+
     def test_account_buttons_and_tools_progress_in_qml(self):
         from unittest.mock import Mock
         from qt_desktop_ui import create_application, close_application
@@ -1696,16 +1732,25 @@ class NativeDesktopTests(unittest.TestCase):
         )
         self.ws.window_save_timer.stop()
 
+    def open_floating_player(self, window):
+        from PySide6.QtCore import QObject, QMetaObject
+
+        self.assertIsNone(window.findChild(QObject, 'miniPlayer'))
+        button = window.findChild(QObject, 'compactFloatingPlayerButton')
+        self.assertTrue(QMetaObject.invokeMethod(button, 'clicked'))
+        self.settle()
+        player = window.findChild(QObject, 'miniPlayer')
+        self.assertTrue(player.isVisible())
+        return player
+
     def test_miniplayer_lyrics_and_queue_resize_without_clipping(self):
         from qt_desktop_ui import create_application, close_application
-        from PySide6.QtCore import QObject, QMetaObject
+        from PySide6.QtCore import QObject
 
         app, engine, bridge = create_application(complete=False)
         try:
             for name in ('miniPlayer',):
-                mini = engine.rootObjects()[0].findChild(QObject, name)
-                QMetaObject.invokeMethod(mini, 'show')
-                self.settle()
+                mini = self.open_floating_player(engine.rootObjects()[0])
                 for mode in (
                     'lyricsVisible',
                     'queueVisible',
@@ -1731,14 +1776,14 @@ class NativeDesktopTests(unittest.TestCase):
     def test_miniplayer_remains_independent_and_obeys_current_minimize_setting(self):
         from qt_desktop_ui import create_application, close_application
         from preferences import PreferenceStore
-        from PySide6.QtCore import QObject, QMetaObject, Qt
+        from PySide6.QtCore import QMetaObject, Qt
 
         app, engine, bridge = create_application(complete=False)
         ws = engine.workspace
         window = engine.rootObjects()[0]
         try:
             for name in ('miniPlayer',):
-                mini = window.findChild(QObject, name)
+                mini = self.open_floating_player(window)
                 for minimize in (True, False, True, False):
                     window.showNormal()
                     mini.hide()
@@ -1796,9 +1841,7 @@ class NativeDesktopTests(unittest.TestCase):
         window = engine.rootObjects()[0]
         try:
             bridge.update_state(title='Unified song', artist='Artist', album='Album')
-            mini = window.findChild(QObject, 'miniPlayer')
-            QMetaObject.invokeMethod(mini, 'show')
-            self.settle()
+            mini = self.open_floating_player(window)
             self.assertIsNone(window.findChild(QObject, 'effectsFloatingPlayer'))
             drag = mini.findChild(QObject, 'miniPlayerDragArea')
             self.assertEqual(drag.property('width'), mini.width())
@@ -1826,6 +1869,16 @@ class NativeDesktopTests(unittest.TestCase):
         window = engine.rootObjects()[0]
         try:
             for name in (
+                'comparisonPopup',
+                'coverCropPopup',
+                'decisionPopup',
+                'imageGalleryPopup',
+                'lyricsWindow',
+                'metadataChangesPopup',
+                'spotifyAccountPlaylists',
+            ):
+                self.assertIsNone(window.findChild(QObject, name))
+            for name in (
                 'catalog',
                 'downloads',
                 'queue',
@@ -1840,9 +1893,10 @@ class NativeDesktopTests(unittest.TestCase):
                 ws.selectPage(name)
                 self.settle()
                 self.assertFalse(window.grabWindow().isNull())
-            settings = window.findChild(QObject, 'settingsPopup')
-            QMetaObject.invokeMethod(settings, 'open')
+            ws.showSettings()
             self.settle()
+            settings = window.findChild(QObject, 'settingsPopup')
+            self.assertTrue(settings.property('visible'))
             for category in (
                 'Geral',
                 'Aparência',
@@ -1887,10 +1941,9 @@ class NativeDesktopTests(unittest.TestCase):
             QMetaObject.invokeMethod(
                 window.findChild(QObject, 'coverCropPopup'), 'close'
             )
-            QMetaObject.invokeMethod(
-                window.findChild(QObject, 'shortcutsPopup'), 'open'
-            )
+            ws.showShortcuts()
             self.settle()
+            self.assertTrue(window.findChild(QObject, 'shortcutsPopup').property('visible'))
             QMetaObject.invokeMethod(
                 window.findChild(QObject, 'shortcutsPopup'), 'close'
             )
@@ -1921,6 +1974,34 @@ class NativeDesktopTests(unittest.TestCase):
             self.settle()
             ws.replyChoice('media', {'cancel': True})
             self.settle()
+            ws.present_choice(
+                'metadata', {'type': 'review_metadata_changes', 'entries': []}
+            )
+            self.settle()
+            review = window.findChild(QObject, 'metadataChangesPopup')
+            self.assertTrue(review.property('visible'))
+            ws.replyChoice('metadata', {'cancel': True})
+            self.settle()
+            ws.selectPage('jukebox')
+            self.settle()
+            lyrics_button = window.findChild(QObject, 'playbackLyricsButton')
+            self.assertTrue(QMetaObject.invokeMethod(lyrics_button, 'clicked'))
+            self.settle()
+            lyrics = window.findChild(QObject, 'lyricsWindow')
+            self.assertTrue(lyrics.property('visible'))
+            ws.selectPage('catalog')
+            self.settle()
+            lyrics_button = window.findChild(QObject, 'compactPlaybackLyricsButton')
+            self.assertTrue(QMetaObject.invokeMethod(lyrics_button, 'clicked'))
+            self.settle()
+            self.assertFalse(lyrics.property('visible'))
+            ws.setOption('imageGallery', [{'name': 'Teste'}])
+            self.settle()
+            gallery = window.findChild(QObject, 'imageGalleryPopup')
+            self.assertTrue(gallery.property('visible'))
+            ws.setOption('imageGallery', [])
+            self.settle()
+            self.assertFalse(gallery.property('visible'))
             import tkinter
 
             self.assertIsNone(tkinter._default_root)
@@ -2474,9 +2555,7 @@ class NativeDesktopTests(unittest.TestCase):
             self.settle()
             popup = window.findChild(QObject, 'downloadFormatPopup')
             self.assertTrue(popup.property('visible'))
-            self.assertFalse(
-                window.findChild(QObject, 'decisionPopup').property('visible')
-            )
+            self.assertIsNone(window.findChild(QObject, 'decisionPopup'))
             self.assertLessEqual(popup.property('height'), window.height() - 48)
             formatbox = popup.findChild(QObject, 'downloadFormatChoice')
             qualitybox = popup.findChild(QObject, 'downloadQualityChoice')

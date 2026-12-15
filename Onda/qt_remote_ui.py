@@ -11,7 +11,6 @@ import socket
 from collections import deque
 from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer
-from remote_control import RemoteServer, lan_addresses, transferable_record
 
 
 class RemoteControl(QObject):
@@ -79,6 +78,8 @@ class RemoteControl(QObject):
     def start(self):
         if self.server:
             return
+        from remote_control import RemoteServer, lan_addresses
+
         self.error = ''
         try:
             self.server = RemoteServer()
@@ -380,6 +381,8 @@ class RemoteControl(QObject):
         self.server.update_transfer(source)
 
     def transfer_record(self):
+        from remote_control import transferable_record
+
         bridge = self.workspace.bridge
         if not 0 <= bridge.queue_index < len(bridge.playlist):
             return transferable_record(getattr(bridge, '_selected_record', None))

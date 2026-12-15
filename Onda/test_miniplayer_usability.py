@@ -11,7 +11,7 @@ class MiniUsabilityTests(unittest.TestCase):
 
     def test_repeated_expansion_keeps_controls_stable_and_queue_artwork_visible(self):
         from PIL import Image
-        from PySide6.QtCore import QObject, QMetaObject, QUrl
+        from PySide6.QtCore import QObject, QUrl
 
         cover = Path(self.temp.name) / 'cover.png'
         Image.new('RGB', (200, 200), 'blue').save(cover)
@@ -30,8 +30,7 @@ class MiniUsabilityTests(unittest.TestCase):
         self.bridge.queue_index = 0
         self.bridge.queueChanged.emit()
         self.bridge.changed.emit()
-        mini = self.window.findChild(QObject, 'miniPlayer')
-        QMetaObject.invokeMethod(mini, 'show')
+        mini = fixtures.open_miniplayer(self.window)
         for _ in range(4):
             self.settle()
         play = mini.findChild(QObject, 'miniPlayPause')
@@ -69,7 +68,7 @@ class MiniUsabilityTests(unittest.TestCase):
         )
 
     def test_wheel_scroll_and_glass_preference(self):
-        from PySide6.QtCore import QObject, QMetaObject, QPoint, QPointF, Qt
+        from PySide6.QtCore import QObject, QPoint, QPointF, Qt
         from PySide6.QtGui import QWheelEvent
         from PySide6.QtWidgets import QApplication
         from preferences import PreferenceStore
@@ -79,8 +78,7 @@ class MiniUsabilityTests(unittest.TestCase):
             dict(id=str(i), title=f'Track {i}', artist='Artist') for i in range(80)
         ]
         self.bridge.queueChanged.emit()
-        mini = self.window.findChild(QObject, 'miniPlayer')
-        QMetaObject.invokeMethod(mini, 'show')
+        mini = fixtures.open_miniplayer(self.window)
         mini.setProperty('queueVisible', True)
         for _ in range(5):
             self.settle()
@@ -112,7 +110,7 @@ class MiniUsabilityTests(unittest.TestCase):
         self.assertTrue(mini.property('glassEnabled'))
 
     def test_manual_lyrics_scroll_does_not_jump_to_the_current_verse(self):
-        from PySide6.QtCore import QObject, QMetaObject, QPoint, QPointF, Qt
+        from PySide6.QtCore import QObject, QPoint, QPointF, Qt
         from PySide6.QtGui import QWheelEvent
         from PySide6.QtWidgets import QApplication
 
@@ -126,8 +124,7 @@ class MiniUsabilityTests(unittest.TestCase):
         self.ws._jukebox_lyrics = [(float(i), f'Verse {i}') for i in range(300)]
         first = self.ws.lyricsFrame(True)['lines']
         self.assertIs(first, self.ws.lyricsFrame(True)['lines'])
-        mini = self.window.findChild(QObject, 'miniPlayer')
-        QMetaObject.invokeMethod(mini, 'show')
+        mini = fixtures.open_miniplayer(self.window)
         mini.setProperty('lyricsVisible', True)
         for _ in range(5):
             self.settle()

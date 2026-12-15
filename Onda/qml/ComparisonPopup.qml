@@ -15,13 +15,10 @@ Popup {
     property int left: 0
     property int right: 1
     background: Card { tintPopup: true }
-    Connections {
-        target: workspace
-        function onComparisonRequested(index) {
-            compare.left = index;
-            compare.right = index === 0 ? 1 : 0;
-            compare.open();
-        }
+    function openComparison(index) {
+        left = index;
+        right = index === 0 ? 1 : 0;
+        open();
     }
     contentItem: ColumnLayout {
         spacing: Math.round(18 * bridge.spacing)

@@ -76,6 +76,7 @@ class DesktopSpotifyLibraryTests(unittest.TestCase):
     tearDown = Fixture.tearDown
 
     def connect_fixture(self):
+        self.ws._init_spotify_account()
         self.ws.account.client_id = 'a' * 32
         self.ws.account.refresh_token = 'fixture'
         self.ws.options['spotifyPlaylists'] = [

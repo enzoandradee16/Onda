@@ -233,176 +233,181 @@ ColumnLayout {
                 wrapMode: Text.Wrap
             }
         }
-        ColumnLayout {
+        Loader {
             visible: page.spotifyBrowsing
             Layout.fillWidth: true
             Layout.fillHeight: visible
-            GridLayout {
-                objectName: "spotifyCollectionFilters"
-                Layout.fillWidth: true
-                columns: page.width >= 590 * bridge.fontScale ? 3 : 2
-                OndaTextField {
+            property bool opened: false
+            active: opened || page.spotifyBrowsing
+            onLoaded: opened = true
+            sourceComponent: ColumnLayout {
+                GridLayout {
+                    objectName: "spotifyCollectionFilters"
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Layout.columnSpan: parent.columns === 3 ? 1 : 2
-                    placeholderText: bridge.translate("Buscar por nome ou dono")
-                    text: page.collectionQuery
-                    onTextEdited: page.collectionQuery = text
-                }
-                CollectionDateField {
-                    id: creationDate
-                    objectName: "spotifyCollectionDateFilter"
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    dateLabel: "Data de criação"
-                    value: page.creationQuery
-                    onDateEdited: date => page.creationQuery = date
-                }
-                ActionButton {
-                    text: bridge.translate("Limpar filtros")
-                    onClicked: {
-                        page.collectionQuery = "";
-                        page.creationQuery = "";
-                        creationDate.clear();
+                    columns: page.width >= 590 * bridge.fontScale ? 3 : 2
+                    OndaTextField {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.columnSpan: parent.columns === 3 ? 1 : 2
+                        placeholderText: bridge.translate("Buscar por nome ou dono")
+                        text: page.collectionQuery
+                        onTextEdited: page.collectionQuery = text
+                    }
+                    CollectionDateField {
+                        id: creationDate
+                        objectName: "spotifyCollectionDateFilter"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        dateLabel: "Data de criação"
+                        value: page.creationQuery
+                        onDateEdited: date => page.creationQuery = date
+                    }
+                    ActionButton {
+                        text: bridge.translate("Limpar filtros")
+                        onClicked: {
+                            page.collectionQuery = "";
+                            page.creationQuery = "";
+                            creationDate.clear();
+                        }
                     }
                 }
-            }
-            Label {
-                visible: page.creationQuery !== ""
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                text: bridge.translate("Somente coleções com data informada pelo serviço.")
-                color: bridge.palette.muted
-            }
-            RowLayout {
-                Layout.fillWidth: true
                 Label {
-                    text: bridge.translate("Ordenar por")
+                    visible: page.creationQuery !== ""
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: bridge.translate("Somente coleções com data informada pelo serviço.")
                     color: bridge.palette.muted
                 }
-                ChoiceBox {
+                RowLayout {
                     Layout.fillWidth: true
-                    model: ["Ordem original", "Nome", "Data de criação"]
-                    onActivated: page.collectionSort = ["", "title", "date"][currentIndex]
+                    Label {
+                        text: bridge.translate("Ordenar por")
+                        color: bridge.palette.muted
+                    }
+                    ChoiceBox {
+                        Layout.fillWidth: true
+                        model: ["Ordem original", "Nome", "Data de criação"]
+                        onActivated: page.collectionSort = ["", "title", "date"][currentIndex]
+                    }
+                    ChoiceBox {
+                        enabled: page.collectionSort !== ""
+                        model: ["Crescente", "Decrescente"]
+                        onActivated: page.collectionDescending = currentIndex === 1
+                    }
                 }
-                ChoiceBox {
-                    enabled: page.collectionSort !== ""
-                    model: ["Crescente", "Decrescente"]
-                    onActivated: page.collectionDescending = currentIndex === 1
-                }
-            }
-            OndaListView {
-                id: spotifyLists
-                objectName: "spotifyAccountPlaylists"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 10
-                reuseItems: true
-                model: page.sortedCollections(workspace.optionValue(workspace.optionsRevision, "spotifyPlaylists") || [])
+                OndaListView {
+                    id: spotifyLists
+                    objectName: "spotifyAccountPlaylists"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 10
+                    reuseItems: true
+                    model: page.sortedCollections(workspace.optionValue(workspace.optionsRevision, "spotifyPlaylists") || [])
 
-                EmptyState {
-                    anchors.fill: parent
-                    visible: spotifyLists.count === 0
-                    heading: bridge.translate(workspace.activityValue(workspace.statusRevision, "busy").indexOf("spotify_playlists") >= 0 ? "Carregando playlists…" : "Nenhuma playlist encontrada")
-                    description: bridge.translate("As playlists da conta conectada aparecerão aqui.")
-                }
-                delegate: Card {
-                    required property var modelData
-                    width: ListView.view.contentAreaWidth
-                    height: 108
-                    RowLayout {
+                    EmptyState {
                         anchors.fill: parent
-                        anchors.margins: 12
-                        spacing: 12
-                        RoundedArtwork {
-                            Layout.preferredWidth: 80
-                            Layout.preferredHeight: 80
-                            source: modelData.cover_url || ""
-                            fillMode: Image.PreserveAspectFit
-                            asynchronous: true
-                            sourceSize.width: 160
-                            sourceSize.height: 160
-                        }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            Label {
+                        visible: spotifyLists.count === 0
+                        heading: bridge.translate(workspace.activityValue(workspace.statusRevision, "busy").indexOf("spotify_playlists") >= 0 ? "Carregando playlists…" : "Nenhuma playlist encontrada")
+                        description: bridge.translate("As playlists da conta conectada aparecerão aqui.")
+                    }
+                    delegate: Card {
+                        required property var modelData
+                        width: ListView.view.contentAreaWidth
+                        height: 108
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            spacing: 12
+                            RoundedArtwork {
+                                Layout.preferredWidth: 80
+                                Layout.preferredHeight: 80
+                                source: modelData.cover_url || ""
+                                fillMode: Image.PreserveAspectFit
+                                asynchronous: true
+                                sourceSize.width: 160
+                                sourceSize.height: 160
+                            }
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                text: modelData.title
-                                textFormat: Text.PlainText
-                                color: bridge.palette.text
-                                font.bold: true
-                                elide: Text.ElideRight
+                                Layout.minimumWidth: 0
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.title
+                                    textFormat: Text.PlainText
+                                    color: bridge.palette.text
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.owner || ""
+                                    textFormat: Text.PlainText
+                                    color: bridge.palette.muted
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    text: modelData.count === null ? "" : modelData.count + " " + bridge.translate("faixas")
+                                    color: bridge.palette.muted
+                                }
                             }
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData.owner || ""
-                                textFormat: Text.PlainText
-                                color: bridge.palette.muted
-                                elide: Text.ElideRight
+                            ActionButton {
+                                text: bridge.translate("Abrir coleção")
+                                enabled: workspace.activityValue(workspace.statusRevision, "busy").indexOf("collection") < 0
+                                onClicked: workspace.invoke("spotify_playlist_open", {
+                                    id: modelData.id
+                                })
                             }
-                            Label {
-                                text: modelData.count === null ? "" : modelData.count + " " + bridge.translate("faixas")
-                                color: bridge.palette.muted
-                            }
-                        }
-                        ActionButton {
-                            text: bridge.translate("Abrir coleção")
-                            enabled: workspace.activityValue(workspace.statusRevision, "busy").indexOf("collection") < 0
-                            onClicked: workspace.invoke("spotify_playlist_open", {
-                                id: modelData.id
-                            })
-                        }
-                        ActionButton {
-                            visible: spotifyLists.contentAreaWidth >= 760
-                            text: bridge.translate("Usar em reprodução")
-                            enabled: workspace.activityValue(workspace.statusRevision, "busy").indexOf("collection") < 0
-                            onClicked: workspace.invoke("spotify_playlist_playback", {
-                                id: modelData.id
-                            })
-                        }
-                        ActionButton {
-                            id: spotifyMore
-                            text: bridge.translate("Mais ações")
-                            onClicked: spotifyActions.popup(spotifyMore, 0, spotifyMore.height)
-                        }
-                        OndaMenu {
-                            id: spotifyActions
-                            OndaMenuItem {
-                                visible: spotifyLists.contentAreaWidth < 760
+                            ActionButton {
+                                visible: spotifyLists.contentAreaWidth >= 760
                                 text: bridge.translate("Usar em reprodução")
                                 enabled: workspace.activityValue(workspace.statusRevision, "busy").indexOf("collection") < 0
-                                onTriggered: workspace.invoke("spotify_playlist_playback", {
+                                onClicked: workspace.invoke("spotify_playlist_playback", {
                                     id: modelData.id
                                 })
                             }
-                            OndaMenuItem {
-                                text: bridge.translate("Baixar agora")
-                                enabled: workspace.activityValue(workspace.statusRevision, "busy").indexOf("collection") < 0
-                                onTriggered: workspace.invoke("spotify_playlist_download", {
-                                    id: modelData.id
-                                })
+                            ActionButton {
+                                id: spotifyMore
+                                text: bridge.translate("Mais ações")
+                                onClicked: spotifyActions.popup(spotifyMore, 0, spotifyMore.height)
                             }
-                            OndaMenuItem {
-                                text: bridge.translate("Adicionar aos downloads")
-                                enabled: workspace.activityValue(workspace.statusRevision, "busy").indexOf("collection") < 0
-                                onTriggered: workspace.invoke("spotify_playlist_add", {
-                                    id: modelData.id
-                                })
+                            OndaMenu {
+                                id: spotifyActions
+                                OndaMenuItem {
+                                    visible: spotifyLists.contentAreaWidth < 760
+                                    text: bridge.translate("Usar em reprodução")
+                                    enabled: workspace.activityValue(workspace.statusRevision, "busy").indexOf("collection") < 0
+                                    onTriggered: workspace.invoke("spotify_playlist_playback", {
+                                        id: modelData.id
+                                    })
+                                }
+                                OndaMenuItem {
+                                    text: bridge.translate("Baixar agora")
+                                    enabled: workspace.activityValue(workspace.statusRevision, "busy").indexOf("collection") < 0
+                                    onTriggered: workspace.invoke("spotify_playlist_download", {
+                                        id: modelData.id
+                                    })
+                                }
+                                OndaMenuItem {
+                                    text: bridge.translate("Adicionar aos downloads")
+                                    enabled: workspace.activityValue(workspace.statusRevision, "busy").indexOf("collection") < 0
+                                    onTriggered: workspace.invoke("spotify_playlist_add", {
+                                        id: modelData.id
+                                    })
+                                }
                             }
                         }
                     }
                 }
-            }
-            TaskButton {
-                visible: Number(workspace.optionValue(workspace.optionsRevision, "spotifyPlaylistsNext")) >= 0
-                idleText: bridge.translate("Carregar mais")
-                operation: "spotify_playlists"
-                parameters: ({
-                        more: true
-                    })
-                taskNames: ["spotify_playlists"]
+                TaskButton {
+                    visible: Number(workspace.optionValue(workspace.optionsRevision, "spotifyPlaylistsNext")) >= 0
+                    idleText: bridge.translate("Carregar mais")
+                    operation: "spotify_playlists"
+                    parameters: ({
+                            more: true
+                        })
+                    taskNames: ["spotify_playlists"]
+                }
             }
         }
         RowLayout {

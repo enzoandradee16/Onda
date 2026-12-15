@@ -115,11 +115,9 @@ class DesktopWorkspace(QObject):
             str(instagram_cookie_file) if instagram_cookie_file else ''
         )
         self.library = LibraryStore(self.store.path.parent / 'library.sqlite3')
-        from spotify_account import SpotifyAccount
-
-        self.account = SpotifyAccount(
-            self.store.path.with_name('spotify-account.dpapi')
-        )
+        self.account = None
+        if self.store.path.with_name('spotify-account.dpapi').exists():
+            self._init_spotify_account()
         from credentials import CredentialStore, CredentialError
 
         self.credentials = CredentialStore()
@@ -399,6 +397,15 @@ class DesktopWorkspace(QObject):
     def invalidate_session_queue(self):
         self._session_queue_snapshot = None
 
+    def _init_spotify_account(self):
+        from spotify_account import SpotifyAccount
+
+        self.account = SpotifyAccount(self.store.path.with_name('spotify-account.dpapi'))
+
+    @property
+    def spotify_connected(self):
+        return self.account is not None and self.account.connected
+
     def save_playback_session(self, strict=False, background=False):
         from playback_session import save
 
@@ -532,6 +539,7 @@ class DesktopWorkspace(QObject):
         return self._activity_snapshot.get(key)
 
     def _activity_values(self, include_logs=True):
+        spotify_connected = self.spotify_connected
         selected = interrupted = remaining = 0
         queued_operations = []
         for job in self.jobs:
@@ -550,8 +558,8 @@ class DesktopWorkspace(QObject):
                 self.settings.get('spotify_client_id', '')
                 or self.settings.get('spotify_client_secret', '')
             ),
-            'spotifyConnected': self.account.connected,
-            'spotifySearchReady': self.account.connected
+            'spotifyConnected': spotify_connected,
+            'spotifySearchReady': spotify_connected
             or bool(
                 self.settings.get('spotify_client_id', '').strip()
                 and self.settings.get('spotify_client_secret', '').strip()
@@ -585,7 +593,7 @@ class DesktopWorkspace(QObject):
                 )
             ),
             'logs': '\n'.join(self.logs[-200:]) if include_logs else '',
-            'spotify': self.account.connected,
+            'spotify': spotify_connected,
             'elapsed': (
                 self.timing.snapshot(remaining)[0] if hasattr(self, 'timing') else 0
             ),
@@ -1100,14 +1108,14 @@ class DesktopWorkspace(QObject):
             self.refresh_history()
         if (
             key == 'playlists'
-            and self.account.connected
+            and self.spotify_connected
             and not self.options['spotifyPlaylistsLoaded']
             and 'spotify_playlists' not in self.tasks
         ):
             self.load_spotify_playlists()
 
     def load_spotify_playlists(self, more=False):
-        if not self.account.connected:
+        if not self.spotify_connected:
             self.settingsCategoryRequested.emit('Contas')
             self.notify('Conecte sua conta Spotify primeiro.')
             return
@@ -2626,16 +2634,20 @@ class DesktopWorkspace(QObject):
             if not self.settings.get('spotify_client_id', '').strip():
                 self.notify('Informe o Client ID do Spotify.')
                 return
+            if self.account is None:
+                self._init_spotify_account()
+                self.title_lookup.spotify_account = self.account
 
             def connected(result):
                 self.show_result(result)
-                if self.account.connected and self._page == 'playlists':
+                if self.spotify_connected and self._page == 'playlists':
                     self.load_spotify_playlists()
 
             self.run_task(action, {}, connected)
         elif action == 'spotify_disconnect':
             self.cancel_task('spotify_playlists')
-            self.account.disconnect()
+            if self.account is not None:
+                self.account.disconnect()
             self.options.update(
                 spotifyPlaylists=[],
                 spotifyPlaylistsLoaded=False,

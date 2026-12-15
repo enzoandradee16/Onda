@@ -61,7 +61,7 @@ class QtRemoteTests(unittest.TestCase):
         from remote_control import RemoteServer
 
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         self.bridge.update_state(playing=True, paused=False)
@@ -84,7 +84,7 @@ class QtRemoteTests(unittest.TestCase):
         from remote_control import RemoteServer
 
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         self.remote.server.commands.put(
@@ -109,7 +109,7 @@ class QtRemoteTests(unittest.TestCase):
         from remote_control import RemoteServer
 
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         self.remote._search_revision = 7
@@ -136,7 +136,7 @@ class QtRemoteTests(unittest.TestCase):
         from remote_control import RemoteServer
 
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         token = self.request('/v1/pair', body={'code': self.remote.server.code})[1][
@@ -162,7 +162,7 @@ class QtRemoteTests(unittest.TestCase):
         from remote_control import RemoteServer
 
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         revision = self.remote.server.queue_revision
@@ -192,7 +192,7 @@ class QtRemoteTests(unittest.TestCase):
 
         self.bridge.update_state(playing=True, paused=True)
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         token = self.request('/v1/pair', body={'code': self.remote.server.code})[1][
@@ -252,7 +252,7 @@ class QtRemoteTests(unittest.TestCase):
         self.bridge._position = 1
         self.bridge._phase = 0.5
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         token = self.request('/v1/pair', body={'code': self.remote.server.code})[1][
@@ -305,7 +305,7 @@ class QtRemoteTests(unittest.TestCase):
             cover='data:image/png;base64,' + base64.b64encode(bytes(data)).decode()
         )
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         token = self.request('/v1/pair', body={'code': self.remote.server.code})[1][
@@ -335,7 +335,7 @@ class QtRemoteTests(unittest.TestCase):
         from remote_control import RemoteServer
 
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         status, paired = self.request(
@@ -386,7 +386,7 @@ class QtRemoteTests(unittest.TestCase):
         output = io.BytesIO()
         Image.new('RGB', (32, 32), 'cyan').save(output, format='PNG')
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         self.remote.timer.stop()
@@ -403,7 +403,7 @@ class QtRemoteTests(unittest.TestCase):
         from remote_control import RemoteServer
 
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         server = self.remote.server
@@ -432,7 +432,7 @@ class QtRemoteTests(unittest.TestCase):
         from PySide6.QtGui import QImage
 
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         self.remote._addresses = ['192.168.1.9']
@@ -448,7 +448,7 @@ class QtRemoteTests(unittest.TestCase):
         from remote_control import RemoteServer
 
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         self.bridge.playlist = [
@@ -489,7 +489,7 @@ class QtRemoteTests(unittest.TestCase):
         from remote_control import RemoteServer
 
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         self.bridge.playlist = [
@@ -567,23 +567,29 @@ class QtRemoteTests(unittest.TestCase):
             self.assertTrue(popup.property('visible'))
             QMetaObject.invokeMethod(popup, 'close')
             settle()
-        from PySide6.QtCore import QPointF
+        from PySide6.QtCore import QRectF
 
         workspace.selectPage('jukebox')
-        for width in (800, 900, 1360):
-            window.setWidth(width)
-            settle()
-            transport = window.findChild(QObject, 'jukeboxPlaybackControlsTransport')
-            extras = window.findChild(QObject, 'unifiedPlaybackExtras')
-            end = transport.mapToScene(QPointF(transport.width(), 0)).x()
-            self.assertLessEqual(end, extras.mapToScene(QPointF(0, 0)).x())
-            for child in extras.childItems():
-                if child.isVisible():
-                    self.assertLessEqual(
-                        child.mapToScene(QPointF(child.width(), 0)).x(), window.width()
-                    )
+        def bounds(item):
+            return item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+
+        bar = window.findChild(QObject, 'jukeboxPlaybackBar')
+        transport = window.findChild(QObject, 'jukeboxPlaybackControlsTransport')
+        extras = window.findChild(QObject, 'unifiedPlaybackExtras')
+        for spacing in ('Padrão', 'Confortável'):
+            workspace.setSetting('interface_spacing', spacing)
+            for width in (800, 900, 1360, 1500):
+                with self.subTest(spacing=spacing, width=width):
+                    window.setWidth(width)
+                    settle()
+                    transport_rect, extras_rect = bounds(transport), bounds(extras)
+                    self.assertFalse(transport_rect.intersects(extras_rect))
+                    self.assertTrue(bounds(bar).contains(extras_rect))
+                    for child in extras.childItems():
+                        if child.isVisible() and child.width() and child.height():
+                            self.assertTrue(extras_rect.contains(bounds(child)))
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             self.remote.start()
         self.remote.server.paired = True
@@ -627,7 +633,7 @@ class QtRemoteTests(unittest.TestCase):
         self.assertFalse(popup.property('pairingExpanded'))
         self.assertFalse(self.remote.state['enabled'])
         with patch(
-            'qt_remote_ui.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
+            'remote_control.RemoteServer', side_effect=lambda: RemoteServer('127.0.0.1')
         ):
             QMetaObject.invokeMethod(
                 window.findChild(QObject, 'connectPhoneButton'), 'clicked'

@@ -2,14 +2,57 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 Pane {
-    DownloadFormatPopup {}
-    ImageGalleryPopup {}
-    LyricsWindow { id: lyricsWindow }
+    component DeferredObject: QtObject {
+        required property url source
+        property var instance: null
+        function load() {
+            if (!instance) {
+                const component = Qt.createComponent(source)
+                if (component.status !== Component.Ready) {
+                    console.error(component.errorString())
+                    return null
+                }
+                instance = component.createObject(app)
+            }
+            return instance
+        }
+    }
+    DeferredObject { id: downloadFormat; source: "DownloadFormatPopup.qml" }
+    DeferredObject { id: imageGallery; source: "ImageGalleryPopup.qml" }
+    DeferredObject { id: lyrics; source: "LyricsWindow.qml" }
+    DeferredObject { id: decision; source: "DecisionPopup.qml" }
+    DeferredObject { id: metadataChanges; source: "MetadataChangesPopup.qml" }
+    DeferredObject { id: comparison; source: "ComparisonPopup.qml" }
+    DeferredObject { id: coverCrop; source: "CoverCropPopup.qml" }
+    function toggleLyrics() {
+        const popup = lyrics.load()
+        if (popup?.visible)
+            popup.close()
+        else
+            popup?.open()
+    }
     RemoteControlPopup {id:devicesPopup}
     EffectsQueueDrawer {parent: Overlay.overlay; effects: false}
-    MiniPlayer { id: floatingPlayer; mainWindow: app.Window.window; volumeValue: bridge.playbackParams.volume; onVolumeMoved: function(value){bridge.setParams(bridge.playbackParams.variation,bridge.playbackParams.smooth,value,bridge.playbackParams.normal)} }
-
-    Connections { target: workspace; function onLyricsRequested() {if(lyricsWindow.visible)lyricsWindow.close();else lyricsWindow.open()} }
+    readonly property bool galleryRequested: workspace.currentPage !== "images"
+        && (workspace.optionValue(workspace.optionsRevision, "imageGallery") || []).length > 0
+        && !workspace.optionValue(workspace.optionsRevision, "imageGalleryEmbedded")
+    onGalleryRequestedChanged: if (galleryRequested) imageGallery.load()
+    property var floatingPlayer: null
+    Component {
+        id: floatingPlayerComponent
+        MiniPlayer {
+            mainWindow: app.Window.window
+            volumeValue: bridge.playbackParams.volume
+            onVolumeMoved: function(value) {
+                bridge.setParams(bridge.playbackParams.variation, bridge.playbackParams.smooth, value, bridge.playbackParams.normal)
+            }
+        }
+    }
+    function openFloatingPlayer() {
+        if (!floatingPlayer)
+            floatingPlayer = floatingPlayerComponent.createObject(app)
+        floatingPlayer.openPlayer()
+    }
     id: app
     width: 1360; height: 900
     readonly property var inlineTasks: ({downloads:["image_gallery_manifest"],queue:["image_gallery_manifest"],catalog:["search"],playlists:["collection","compare_collection","check_matches"],converter:["convert","detect_silence"],effects:["effects_export","effects_search","effects_load","effects_queue_info","effects_collection"],images:["image_preview","image_export","image_gallery_manifest"],metadata:["audio_edit","audio_identify","normalize_preview"]})[workspace.currentPage] || []
@@ -231,9 +274,9 @@ Pane {
                             }
                         }
                     }
-                    MicrophoneButton { onClicked: { if (lyricsWindow.visible) lyricsWindow.close(); else lyricsWindow.open() } }
+                    MicrophoneButton { objectName: "compactPlaybackLyricsButton"; onClicked: app.toggleLyrics() }
                     TimerButton { onClicked: miniTimers.open() }
-                    TransportButton { glyph: "mini"; Accessible.name: bridge.translate("Mini player"); ToolTip.visible: hovered; ToolTip.text: Accessible.name; onClicked: {floatingPlayer.openPlayer()} }
+                    TransportButton { objectName: "compactFloatingPlayerButton"; glyph: "mini"; Accessible.name: bridge.translate("Mini player"); ToolTip.visible: hovered; ToolTip.text: Accessible.name; onClicked: app.openFloatingPlayer() }
                     TransportButton { glyph: "queue"; Accessible.name: bridge.translate("Fila"); ToolTip.visible: hovered; ToolTip.text: Accessible.name; onClicked: {workspace.setOption("jukeboxQueueOpen",true)} }
                     TransportButton {objectName:"compactPlaybackDevicesButton";glyph:"devices";primary:remoteControl.state.connected;Accessible.name:bridge.translate("Dispositivos");ToolTip.visible:hovered;ToolTip.text:Accessible.name;property bool devicesOpenOnPress:false;onPressed:devicesOpenOnPress=devicesPopup.visible || Date.now()-devicesPopup.closedAt<100;onClicked:{if(devicesOpenOnPress||devicesPopup.visible)devicesPopup.close();else devicesPopup.open();devicesOpenOnPress=false}}
                 }
@@ -242,11 +285,13 @@ Pane {
                 id: sharedPlaybackBar
                 readonly property bool compact:width<1100
                 objectName: "jukeboxPlaybackBar"
-                visible: workspace.currentPage === "jukebox"; Layout.fillWidth: true; implicitHeight: sharedPlaybackBar.compact ? 214 : 118; color: app.playbackSurface
+                visible: workspace.currentPage === "jukebox"; Layout.fillWidth: true; implicitHeight: playbackControls.height + 48; color: app.playbackSurface
                 Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: bridge.palette.line }
                 Item {
+                    id: playbackControls
                     objectName: "jukeboxPlaybackControls"
-                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; height: sharedPlaybackBar.compact ? 166 : 70
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                    height: sharedPlaybackBar.compact ? playbackExtras.y + playbackExtras.height + 8 : 70
                     RowLayout {
                         id: playbackMetadata; objectName: "playbackMetadata"
                         anchors.left: parent.left; anchors.leftMargin: 24; width: sharedPlaybackBar.compact ? parent.width-48 : Math.max(140,Math.min(250,jukeboxTransport.x-48)); y: sharedPlaybackBar.compact ? 8 : 11; spacing: Math.round(12*bridge.spacing)
@@ -261,7 +306,7 @@ Pane {
                     RowLayout {
                         id: jukeboxTransport
                         objectName: "jukeboxPlaybackControlsTransport"
-                        anchors.horizontalCenter: parent.horizontalCenter; anchors.horizontalCenterOffset:sharedPlaybackBar.compact ? 0 : -Math.max(0,jukeboxTransport.width/2+playbackExtras.width+36-parent.width/2); y: sharedPlaybackBar.compact ? 64 : (parent.height-height)/2; spacing: Math.round(12*bridge.spacing)
+                        anchors.horizontalCenter: parent.horizontalCenter; anchors.horizontalCenterOffset:sharedPlaybackBar.compact ? 0 : -Math.max(0,jukeboxTransport.width/2+playbackExtras.width+36-parent.width/2); y: sharedPlaybackBar.compact ? playbackMetadata.y + playbackMetadata.height + 8 : (parent.height-height)/2; spacing: Math.round(12*bridge.spacing)
                     TransportButton {objectName:"playbackEqualizerButton";implicitWidth:44;glyph:"equalizer";Accessible.name:bridge.translate("Equalizador");ToolTip.visible:hovered;ToolTip.text:Accessible.name;onClicked:miniEqualizer.open()}
                     TimerButton {secondaryTintStrength:.72;implicitWidth:44;onClicked:miniTimers.open()}
                     TransportButton {implicitWidth:44;glyph:"shuffle";primary:bridge.queueShuffle;Accessible.name:bridge.translate("Reprodução aleatória");onClicked:bridge.setQueueShuffle(!bridge.queueShuffle)}
@@ -278,12 +323,15 @@ Pane {
                     }
                     RowLayout {
                         id:playbackExtras;objectName:"unifiedPlaybackExtras"
-                        anchors.right: parent.right; anchors.rightMargin: 24; y: sharedPlaybackBar.compact ? 116 : (parent.height-height)/2
-                        width: sharedPlaybackBar.compact ? Math.min(parent.width-48,520) : Math.max(382,parent.width/2-jukeboxTransport.width/2-48); spacing: Math.round(6*bridge.spacing)
-                    MicrophoneButton {secondaryTintStrength:.72;objectName:"playbackLyricsButton";implicitWidth:44;onClicked:{if(lyricsWindow.visible)lyricsWindow.close();else lyricsWindow.open()}}
+                        readonly property real minimumWidth: implicitWidth - volume.Layout.preferredWidth + volume.Layout.minimumWidth
+                        anchors.right: parent.right; anchors.rightMargin: 24
+                        y: sharedPlaybackBar.compact ? jukeboxTransport.y + jukeboxTransport.height + 10 : (parent.height-height)/2
+                        width: sharedPlaybackBar.compact ? Math.min(parent.width-48, implicitWidth) : Math.max(minimumWidth, parent.width/2-jukeboxTransport.width/2-48)
+                        spacing: Math.round(6*bridge.spacing)
+                    MicrophoneButton {secondaryTintStrength:.72;objectName:"playbackLyricsButton";implicitWidth:44;onClicked:app.toggleLyrics()}
                     TransportButton {implicitWidth:44;glyph:"queue";Accessible.name:bridge.translate("Fila");onClicked:{workspace.setOption("jukeboxQueueOpen",true)}}
                     TransportButton {objectName:"playbackDevicesButton";implicitWidth:44;glyph:"devices";primary:remoteControl.state.connected;Accessible.name:bridge.translate("Dispositivos");ToolTip.visible:hovered;ToolTip.text:Accessible.name;property bool devicesOpenOnPress:false;onPressed:devicesOpenOnPress=devicesPopup.visible || Date.now()-devicesPopup.closedAt<100;onClicked:{if(devicesOpenOnPress||devicesPopup.visible)devicesPopup.close();else devicesPopup.open();devicesOpenOnPress=false}}
-                    TransportButton {implicitWidth:44; glyph: "mini"; Accessible.name: bridge.translate("Mini player"); ToolTip.visible: hovered; ToolTip.text: Accessible.name; onClicked: {floatingPlayer.openPlayer()} }
+                    TransportButton {objectName:"floatingPlayerButton"; implicitWidth:44; glyph: "mini"; Accessible.name: bridge.translate("Mini player"); ToolTip.visible: hovered; ToolTip.text: Accessible.name; onClicked: app.openFloatingPlayer() }
                     TransportButton {glyph:"volume";implicitWidth:36;Accessible.name:bridge.translate("Volume");onClicked:compactVolume.open()}
                     OndaSlider { id: volume;  Layout.fillWidth: true; Layout.preferredWidth: 150; Layout.maximumWidth: 200; Layout.minimumWidth: 50; value: bridge.playbackParams.volume; Accessible.name: bridge.translate("Volume");onMoved:bridge.setParams(bridge.playbackParams.variation,bridge.playbackParams.smooth,value,bridge.playbackParams.normal) }
                     Item {Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:0}
@@ -390,10 +438,6 @@ Pane {
     }
     property var shortcutsPopup: null
     Component { id: shortcutsComponent; ShortcutsPopup {} }
-    DecisionPopup {}
-    MetadataChangesPopup {}
-    ComparisonPopup {}
-    CoverCropPopup {}
     Popup {
         id: messagePopup; objectName: "messagePopup"; parent: Overlay.overlay; anchors.centerIn: parent; width: Math.min(parent.width-48,Math.max(300,Math.min(680,messageMeasure.boundingRect.width+60),headingMeasure.boundingRect.width+48)); height: Math.min(500,parent.height-48,messageText.contentHeight+messageHeading.implicitHeight+messageDone.implicitHeight+72); padding: 24; modal: true; focus: true
         property string heading: ""; property string body: ""
@@ -407,6 +451,21 @@ Pane {
         }
     }
     Connections { target: workspace
+        function onChoiceChanged() {
+            const choice = workspace.choice
+            const active = !choice.identity ? null
+                : choice.type === "choose_download_format" ? downloadFormat
+                : choice.type === "review_metadata_changes" ? metadataChanges : decision
+            for (const popup of [decision, downloadFormat, metadataChanges]) {
+                if (popup !== active && popup.instance)
+                    popup.instance.close()
+            }
+            if (active)
+                active.load()?.openChoice()
+        }
+        function onComparisonRequested(index) { comparison.load()?.openComparison(index) }
+        function onCropRequested() { coverCrop.load()?.openCrop() }
+        function onLyricsRequested() { app.toggleLyrics() }
         function onSettingsRequested() { app.openSettings("") }
         function onSettingsCategoryRequested(category) { app.openSettings(category) }
         function onShortcutsRequested() {

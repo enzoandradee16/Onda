@@ -18,7 +18,7 @@ class QueueDoubleClickTests(unittest.TestCase):
                 return found
 
     def test_only_double_click_switches_song_in_all_three_playback_queues(self):
-        from PySide6.QtCore import QObject, QMetaObject, QPointF, Qt
+        from PySide6.QtCore import QObject, QPointF, Qt
         from PySide6.QtTest import QTest
 
         self.window.resize(1600, 900)
@@ -33,7 +33,6 @@ class QueueDoubleClickTests(unittest.TestCase):
         for _ in range(4):
             self.settle()
         drawer = self.window.findChild(QObject, 'jukeboxQueueDrawer')
-        mini = self.window.findChild(QObject, 'miniPlayer')
         for kind in ('inline', 'drawer', 'mini'):
             if kind == 'inline':
                 host = self.window
@@ -48,7 +47,7 @@ class QueueDoubleClickTests(unittest.TestCase):
                 name = 'playbackQueueTrack1'
             else:
                 self.ws.setOption('jukeboxQueueOpen', False)
-                QMetaObject.invokeMethod(mini, 'show')
+                mini = fixtures.open_miniplayer(self.window)
                 mini.setProperty('queueVisible', True)
                 for _ in range(5):
                     self.settle()
