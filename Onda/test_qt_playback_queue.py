@@ -23,6 +23,39 @@ def open_miniplayer(window):
 
 @unittest.skipUnless(os.environ.get('ONDA_QT_TESTS'), 'Optional Qt desktop tests')
 class PlaybackQueueDrawerTests(unittest.TestCase):
+    def test_workspace_groups_load_on_demand_and_keep_their_views(self):
+        from PySide6.QtCore import QObject
+
+        names = ('Library', 'Downloads', 'Tools')
+        loaders = [
+            self.window.findChild(QObject, f'workspace{name}Loader') for name in names
+        ]
+        self.assertIsNotNone(loaders[0].property('item'))
+        self.assertIsNone(loaders[1].property('item'))
+        self.assertIsNone(loaders[2].property('item'))
+        for page in ('downloads', 'images'):
+            self.ws.selectPage(page)
+            self.settle()
+        views = [loader.property('item') for loader in loaders]
+        for page, visible_index in (
+            ('catalog', 0), ('playlists', 0), ('queue', 1), ('converter', 2),
+            ('jukebox', None), ('downloads', 1), ('images', 2), ('catalog', 0),
+        ):
+            with self.subTest(page=page):
+                self.ws.selectPage(page)
+                self.settle()
+                for index, (loader, view) in enumerate(zip(loaders, views)):
+                    self.assertIsNotNone(view)
+                    self.assertIs(loader.property('item'), view)
+                    self.assertEqual(view.isVisible(), index == visible_index)
+                if visible_index == 1:
+                    self.assertEqual(views[1].property('queuePage'), page == 'queue')
+                elif visible_index is not None:
+                    self.assertEqual(views[visible_index].property('mode'), page)
+        self.assertEqual(views[0].property('mode'), 'catalog')
+        self.assertFalse(views[1].property('queuePage'))
+        self.assertEqual(views[2].property('mode'), 'images')
+
     def test_main_playback_view_is_created_on_demand_and_then_retained(self):
         from PySide6.QtCore import QObject
 
