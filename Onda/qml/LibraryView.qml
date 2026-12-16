@@ -806,10 +806,11 @@ ColumnLayout {
                     workspace.invoke("request_history_details", {
                         id: entry.id
                     });
-                else
+                else if (entry.source_url && !entry._details_checked && (!entry.cover_url || !entry.release_date))
                     workspace.invoke("request_card_details", {
                         model: page.catalog ? "catalog" : "playlists",
-                        source: entry.source_url || ""
+                        source: entry.source_url,
+                        index: rowCard.actionIndex
                     });
             }
             Component.onCompleted: requestDetails()

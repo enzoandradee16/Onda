@@ -119,25 +119,26 @@ import org.json.JSONObject
                 it.optInt("_recent_rank", -1) < 0
         }
     }
-    val currentRow = queue.firstOrNull { it.optString("_queue_id") == current } ?: if (remote.connected) {
-        if (remote.trackId.isNotBlank()) RemoteQueueTrack(
-            remote.trackId,
-            remote.title,
-            remote.artist,
-            remote.duration
-        ).queueRecord() else null
-    } else summary.first?.let { model ->
-        JSONObject().put(
-            "title",
-            summary.second
-        ).put("artists", org.json.JSONArray(listOf(model.optString("media_artist"))))
-            .put("cover_url", model.optString("cover_url")).put("_cover", model.optString("media_cover")).put(
-                "duration_ms",
-                (
-                    model.optDouble("duration") *
-                        1000
-                    ).toLong()
-            )
+    val queuedCurrent = remember(queue, current) {
+        queue.firstOrNull { it.optString("_queue_id") == current }
+    }
+    val currentRow = queuedCurrent ?: if (remote.connected) {
+        remember(remote.trackId, remote.title, remote.artist, remote.duration) {
+            if (remote.trackId.isNotBlank()) RemoteQueueTrack(
+                remote.trackId,
+                remote.title,
+                remote.artist,
+                remote.duration
+            ).queueRecord() else null
+        }
+    } else remember(summary) {
+        summary.first?.let { model ->
+            JSONObject().put("title", summary.second)
+                .put("artists", org.json.JSONArray(listOf(model.optString("media_artist"))))
+                .put("cover_url", model.optString("cover_url"))
+                .put("_cover", model.optString("media_cover"))
+                .put("duration_ms", (model.optDouble("duration") * 1000).toLong())
+        }
     }
     BoxWithConstraints(
         Modifier.fillMaxSize().testTag("playback-queue-page").pointerInput(searching, swipeThreshold) {

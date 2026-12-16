@@ -232,7 +232,12 @@ class CollectionInputTests(unittest.TestCase):
         self.ws.models['playlists'].replace([original, other])
         self.ws.dispatch(
             'request_card_details',
-            {'model': 'playlists', 'source': original['source_url']},
+            {'model': 'playlists', 'source': original['source_url'], 'index': 1},
+        )
+        self.assertIn(('playlists', original['source_url']), self.ws.card_requests)
+        self.ws.dispatch(
+            'request_card_details',
+            {'model': 'playlists', 'source': other['source_url'], 'index': 1},
         )
         with patch.object(self.ws, 'run_task') as task:
             self.ws.flush_card_details()
@@ -248,11 +253,17 @@ class CollectionInputTests(unittest.TestCase):
                             release_date='1998-07-20',
                             _details_checked=True,
                         ),
-                    }
+                    },
+                    {
+                        'model': 'playlists',
+                        'source': other['source_url'],
+                        'record': dict(other, album='Segundo álbum'),
+                    },
                 ]
             )
         rows = self.ws.models['playlists'].rows
         self.assertNotIn('cover_url', rows[0])
+        self.assertEqual(rows[0]['album'], 'Segundo álbum')
         self.assertEqual(rows[1]['cover_url'], 'cover')
         self.assertTrue(rows[1]['checked'])
 

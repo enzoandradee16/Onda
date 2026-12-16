@@ -1520,7 +1520,15 @@ class DesktopWorkspace(QObject):
                     else self.options.get(key, [])
                 )
             )
-            row = next((r for r in rows if r.get('source_url') == source), None)
+            index = p.get('index')
+            if (
+                type(index) is int
+                and 0 <= index < len(rows)
+                and rows[index].get('source_url') == source
+            ):
+                row = rows[index]
+            else:
+                row = next((r for r in rows if r.get('source_url') == source), None)
             if (
                 row
                 and not row.get('_details_checked')
@@ -3043,35 +3051,36 @@ class DesktopWorkspace(QObject):
             batch.append(self.card_requests.pop(key))
 
         def loaded(rows):
+            records_by_model = {}
             for row in rows:
-                key = row['model']
-                source = row['source']
-                record = row['record']
+                records_by_model.setdefault(row['model'], {})[row['source']] = row['record']
+
+            for key, updates in records_by_model.items():
                 if key in self.models:
                     model = self.models[key]
                     for i, old in enumerate(model.rows):
-                        if old.get('source_url') == source:
+                        record = updates.get(old.get('source_url'))
+                        if record is not None:
                             values = self.decorate_record(record, i)
                             values['checked'] = old.get('checked', False)
                             model.update(i, **values)
                     if key == 'catalog':
                         self.catalog_records = [
-                            (
-                                dict(old, **record)
-                                if old.get('source_url') == source
-                                else old
-                            )
+                            dict(old, **updates[old['source_url']])
+                            if old.get('source_url') in updates else old
                             for old in getattr(self, 'catalog_records', [])
                         ]
                 elif key == 'jukeboxSearch':
                     self.bridge.records = [
-                        dict(old, **record) if old.get('source_url') == source else old
+                        dict(old, **updates[old['source_url']])
+                        if old.get('source_url') in updates else old
                         for old in self.bridge.records
                     ]
                     self.bridge.refreshSearchResults()
                 else:
                     records = [
-                        dict(old, **record) if old.get('source_url') == source else old
+                        dict(old, **updates[old['source_url']])
+                        if old.get('source_url') in updates else old
                         for old in self.options.get(key, [])
                     ]
                     self.setOption(key, records)
