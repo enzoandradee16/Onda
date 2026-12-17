@@ -1,10 +1,12 @@
-"""Small bounded PCM output for Windows: two queued buffers, no per-beat players."""
+"""Bounded PCM output for Windows, shared by the jukebox and online player."""
 
 import ctypes as c
 from ctypes import wintypes as w
 from collections import deque
 import time
 from jukebox import RATE, CHANNELS, Cancelled
+
+MAX_QUEUED_BLOCKS = 4
 
 
 class WaveFormat(c.Structure):
@@ -171,7 +173,8 @@ class PcmOutput:
                 )
                 raise
             self.buffers.append((header, buffer))
-            if len(self.buffers) >= 3:
+            # Leave three blocks queued while the worker prepares the next chunk.
+            if len(self.buffers) >= MAX_QUEUED_BLOCKS:
                 self._drain(cancelled, paused)
 
     def close(self):

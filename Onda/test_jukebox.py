@@ -703,13 +703,18 @@ class JukeboxTests(unittest.TestCase):
                 return self.callback(*args)
 
         counts = {}
+        queued = []
 
         def event(name, *args):
             counts[name] = counts.get(name, 0) + 1
             if name == 'waveOutOpen':
                 args[0]._obj.value = 1
             if name == 'waveOutWrite':
-                args[1]._obj.flags |= 1
+                queued.append(args[1]._obj)
+                if len(queued) == 4:
+                    queued[0].flags |= 1
+            if name == 'waveOutUnprepareHeader':
+                self.assertIs(queued.pop(0), args[1]._obj)
             return 0
 
         api = SimpleNamespace(
@@ -730,8 +735,9 @@ class JukeboxTests(unittest.TestCase):
         with patch('jukebox_audio.c.WinDLL', return_value=api):
             output = PcmOutput()
             output.write(bytes(jukebox.RATE * 4), lambda: False, lambda: False)
-            self.assertLessEqual(len(output.buffers), 2)
+            self.assertEqual(len(output.buffers), 3)
             output.close()
+        self.assertFalse(queued)
         self.assertEqual(
             counts['waveOutPrepareHeader'], counts['waveOutUnprepareHeader']
         )
