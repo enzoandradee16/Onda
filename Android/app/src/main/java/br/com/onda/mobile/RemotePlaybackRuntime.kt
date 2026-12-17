@@ -34,6 +34,7 @@ internal object RemotePlaybackRuntime {
     private var endpoint = ""
     private var token = ""
     private val pairedDevices = linkedMapOf<String, Pair<String, String>>()
+    @Volatile
     var generation = 0L
         private set
 
@@ -596,6 +597,19 @@ internal object RemotePlaybackRuntime {
         val own = generation
         if (!state.value.online || state.value.queueLoading || state.value.queue.size >= state.value.queueTotal) return
         scope.launch { runCatching { loadQueue(own, reset = false) } }
+    }
+
+    suspend fun receiveLibrary(context: Context, folder: android.net.Uri): Int {
+        require(state.value.connected && state.value.online) { "Conecte ao ONDA PC primeiro." }
+        val host = endpoint
+        val credential = token
+        val own = generation
+        val files = RemoteClient.request(host, "/v1/library", credential)
+            .optJSONArray("files")?.objects().orEmpty()
+        require(files.isNotEmpty()) { "Selecione as faixas e envie pelo ONDA PC." }
+        return receiveFolderLibrary(context, folder, host, credential, files) {
+            check(own == generation) { "A conexão com o PC mudou." }
+        }
     }
 
     private fun readTrack(row: JSONObject): RemoteQueueTrack = RemoteQueueTrack(

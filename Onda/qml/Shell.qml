@@ -24,6 +24,7 @@ Pane {
     DeferredObject { id: metadataChanges; source: "MetadataChangesPopup.qml" }
     DeferredObject { id: comparison; source: "ComparisonPopup.qml" }
     DeferredObject { id: coverCrop; source: "CoverCropPopup.qml" }
+    DeferredObject { id: folderLibrary; source: "FolderLibraryPopup.qml" }
     function toggleLyrics() {
         const popup = lyrics.load()
         if (popup?.visible)
@@ -465,6 +466,7 @@ Pane {
         }
         function onComparisonRequested(index) { comparison.load()?.openComparison(index) }
         function onCropRequested() { coverCrop.load()?.openCrop() }
+        function onFolderLibraryRequested() { folderLibrary.load()?.open() }
         function onLyricsRequested() { app.toggleLyrics() }
         function onSettingsRequested() { app.openSettings("") }
         function onSettingsCategoryRequested(category) { app.openSettings(category) }

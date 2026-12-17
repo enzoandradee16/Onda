@@ -74,6 +74,12 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes.getByName("debug").resValue("string", "app_name", "ONDA Testes")
+    if (providers.gradleProperty("onda.testRelease").orNull == "true") {
+        buildTypes.getByName("release").apply {
+            applicationIdSuffix = ".testrelease"
+            resValue("string", "app_name", "ONDA Testes")
+        }
+    }
     // UI verification installs beside the normal app and preserves its data.
     if (providers.gradleProperty("onda.isolatedUiTest").orNull == "true") {
         val suffix = providers.gradleProperty("onda.isolatedUiTestSuffix").getOrElse(".uitest")

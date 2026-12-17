@@ -65,6 +65,7 @@ class DesktopWorkspace(QObject):
     settingsRequested = Signal()
     settingsCategoryRequested = Signal(str)
     shortcutsRequested = Signal()
+    folderLibraryRequested = Signal()
     message = Signal(str, str)
     musicSelectionChanged = Signal()
     _event = Signal(str, object)
@@ -1357,6 +1358,9 @@ class DesktopWorkspace(QObject):
             self.message.emit(tr('ONDA'), error_text(error))
 
     def dispatch(self, action, p):
+        if action.startswith('folder_library_'):
+            self.folder_library_action(action, p)
+            return
         if action in ('instagram_connect', 'instagram_disconnect'):
             if not getattr(self, 'instagram_session', None):
                 from instagram_session import InstagramSession
@@ -3041,6 +3045,63 @@ class DesktopWorkspace(QObject):
 
         self.run_task(
             'effects_collection', {'tracks': result.get('tracks', [])}, loaded
+        )
+
+    def folder_library_action(self, action, params):
+        if action == 'folder_library_play':
+            self.selectPage('jukebox')
+            self.bridge.openFile(QUrl.fromLocalFile(params['path']))
+            return
+        if action == 'folder_library_edit':
+            self.selectPage('metadata')
+            self.accept_files('metadata', [params['path']])
+            return
+        if action == 'folder_library_share':
+            server = self.remote_control.server
+            if server is None or not server.paired:
+                raise ValueError('Conecte o Android pelo painel Dispositivos primeiro.')
+            available = {row['path'] for row in self.options.get('folderLibraryRows', [])}
+            paths = list(dict.fromkeys(params.get('paths', [])))
+            if not 1 <= len(paths) <= 100 or any(path not in available for path in paths):
+                raise ValueError('Selecione entre 1 e 100 faixas da biblioteca.')
+
+            def publish(files):
+                if self.remote_control.server is server and not server.revoked:
+                    with server.lock:
+                        server.library_files = files
+                    self.setOption('folderLibraryShareCount', len(files))
+                    self.notify('Transferência disponível no Android.')
+
+            self.run_task('folder_library_transfer', {'paths': paths}, publish)
+            return
+        if action == 'folder_library_clear_share':
+            server = self.remote_control.server
+            self.cancel_task('folder_library_transfer')
+            if server is not None:
+                with server.lock:
+                    server.library_files = {}
+            self.setOption('folderLibraryShareCount', 0)
+            return
+
+        path = self.store.path.with_name('folder-library.json')
+        folders = json.loads(path.read_text(encoding='utf8')) if path.exists() else []
+        if action == 'folder_library_add':
+            from PySide6.QtWidgets import QFileDialog
+
+            folder = QFileDialog.getExistingDirectory(None, tr('Abrir pasta'))
+            if not folder:
+                return
+            if folder not in folders:
+                folders.append(folder)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(folders), encoding='utf8')
+        elif action == 'folder_library_remove':
+            folders = [folder for folder in folders if folder != params.get('folder')]
+            path.write_text(json.dumps(folders), encoding='utf8')
+        self.setOption('folderLibraryFolders', folders)
+        self.run_task(
+            'folder_library_scan', {'folders': folders},
+            lambda rows: self.setOption('folderLibraryRows', rows),
         )
 
     def flush_card_details(self):

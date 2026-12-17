@@ -78,6 +78,7 @@ class RemoteServer:
         self.discovery = None
         self.discoverable = host == '0.0.0.0'
         self.transfer_source = {}
+        self.library_files = {}
         self.queue_rows = []
         self.queue_revision = 0
         self.lyrics = {}
@@ -140,6 +141,53 @@ class RemoteServer:
                     return
                 url = urlsplit(self.path)
                 query = parse_qs(url.query)
+                if url.path == '/v1/library':
+                    with owner.lock:
+                        files = [
+                            dict(id=key, name=path.name, size=size)
+                            for key, (path, size, _) in owner.library_files.items()
+                        ]
+                    self.reply(200, {'files': files})
+                    return
+                if url.path == '/v1/library/file':
+                    with owner.lock:
+                        entry = owner.library_files.get(query.get('id', [''])[0])
+                    if entry is None:
+                        self.reply(404, {'error': 'Arquivo indisponível.'})
+                        return
+                    import os
+
+                    path, size, modified = entry
+                    try:
+                        stream = path.open('rb')
+                    except OSError:
+                        self.reply(404, {'error': 'Arquivo indisponível.'})
+                        return
+                    with stream:
+                        info = os.fstat(stream.fileno())
+                        if path.is_symlink() or (info.st_size, info.st_mtime_ns) != (size, modified):
+                            self.reply(409, {'error': 'Arquivo alterado no PC.'})
+                            return
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/octet-stream')
+                        self.send_header('Content-Length', str(size))
+                        self.send_header('Cache-Control', 'no-store')
+                        self.send_header('Connection', 'close')
+                        self.end_headers()
+                        remaining = size
+                        while remaining and not owner.revoked:
+                            with owner.lock:
+                                if owner.library_files.get(query['id'][0]) is not entry:
+                                    break
+                            try:
+                                chunk = stream.read(min(remaining, 128 * 1024))
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                            except OSError:
+                                break
+                            remaining -= len(chunk)
+                    return
                 if url.path == '/v1/lyrics':
                     with owner.lock:
                         document = copy.deepcopy(owner.lyrics)

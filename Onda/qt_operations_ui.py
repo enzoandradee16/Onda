@@ -37,6 +37,14 @@ def image_details(source):
 
 
 def perform(action, config, cancel, emit):
+    if action == 'folder_library_scan':
+        from folder_library import scan_folders
+
+        return scan_folders(config['folders'], cancel)
+    if action == 'folder_library_transfer':
+        from folder_library import prepare_transfer
+
+        return prepare_transfer(config['paths'], cancel)
     if action == 'tools_status':
         from tool_status import read, present, display
 

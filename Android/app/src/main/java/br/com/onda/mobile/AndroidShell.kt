@@ -705,6 +705,7 @@ private val LocalPageSwipeExclusions = staticCompositionLocalOf<MutableMap<Any, 
         }
         item { MoreRow("Sessão do YouTube", "", "play", onYouTube) }
         item { MoreRow("Controlar ONDA no PC", "Mesma rede Wi-Fi", "play", onRemote) }
+        item { MoreRow("Biblioteca de pastas", "Músicas locais e transferências do PC", "play") { onNavigate("Biblioteca de pastas") } }
         item { MoreRow("Falhas da fila", "", "download", onFailures) }
         item { MoreRow("Licenças e fontes", "", "more", onLicenses) }
         item {

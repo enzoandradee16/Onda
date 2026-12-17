@@ -331,7 +331,7 @@ fun OndaApp(vm: OndaViewModel) {
     ) {
         if (showLinks) showLinks = false else if (playbackQueueOpen) vm.playbackQueueOpen.value = false else tab =
             if (tab == "Efeitos") playbackReturnTab else if (tab in
-                listOf("Imagens", "Conversor de vídeos", "Playlists / Álbuns", "Histórico", "Metadados")
+                listOf("Imagens", "Conversor de vídeos", "Playlists / Álbuns", "Biblioteca de pastas", "Histórico", "Metadados")
             ) "Mais" else homeTab
     }
     LaunchedEffect(Unit) { if (Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS) }
@@ -510,6 +510,11 @@ fun OndaApp(vm: OndaViewModel) {
                                         metadataUri = it.uri
                                         tab = "Metadados"
                                     })
+
+                                    "Biblioteca de pastas" -> FolderLibraryPage(vm) {
+                                        metadataUri = it.toString()
+                                        tab = "Metadados"
+                                    }
 
                                     "Metadados" -> MetadataPage(vm, metadataUri) { metadataUri = null }
 

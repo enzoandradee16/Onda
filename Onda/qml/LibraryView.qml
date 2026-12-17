@@ -185,6 +185,11 @@ ColumnLayout {
                 currentIndex: Math.max(0, model.indexOf(workspace.optionValue(workspace.optionsRevision, "provider")))
                 onActivated: workspace.setOption("provider", currentText)
             }
+            ActionButton {
+                visible: page.catalog
+                text: bridge.translate("Biblioteca de pastas")
+                onClicked: workspace.folderLibraryRequested()
+            }
             TaskButton {
                 Layout.fillWidth: page.catalog && page.width < 900 * bridge.fontScale
                 objectName: "libraryLoadButton"
