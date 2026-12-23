@@ -47,6 +47,7 @@ internal fun playlistInventory(context: Context, tree: Uri, history: JSONArray, 
             val key = file.uri.toString()
             if (key in files) continue
             val record = JSONObject().put("path", key).put("filename", name).put("title", name.substringBeforeLast('.'))
+            record.put("modified_ms", file.lastModified())
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(context, file.uri)
@@ -55,6 +56,7 @@ internal fun playlistInventory(context: Context, tree: Uri, history: JSONArray, 
                     record.put("artists", JSONArray().put(it))
                 }
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.let { record.put("album", it) }
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.let { record.put("genre", it) }
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toDoubleOrNull()?.let {
                     record.put(
                         "duration",

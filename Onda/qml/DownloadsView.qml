@@ -5,10 +5,72 @@ import QtQuick.Layouts
 ColumnLayout {
     id: page
     property bool queuePage: workspace.currentPage === "queue"
+    readonly property bool completed: !!workspace.optionValue(workspace.optionsRevision, "queueCompleted")
     readonly property string cardSize: workspace.preferences.queue_card_size || "Grande"
     readonly property bool tinyCards: cardSize === "Muito pequeno"
     readonly property bool smallCards: tinyCards || cardSize === "Pequeno"
     spacing: Math.round(14 * bridge.spacing)
+    component DownloadOutputFields: GridLayout {
+        property bool includeFps: false
+        Layout.fillWidth: true
+        columns: width > 850 ? 3 : 2
+        columnSpacing: 12
+        rowSpacing: 12
+        OptionField {
+            Layout.fillWidth: true
+            settings: true
+            field: ({
+                    key: "mode",
+                    label: "Formato",
+                    kind: "select",
+                    choices: ["Vídeo · melhor qualidade (MKV)", "Vídeo · MP4", "Áudio · original, sem recodificar", "Áudio · MP3 (320 kbps)", "Áudio · M4A (AAC)", "Áudio · FLAC", "Fotos · todas do carrossel", "Publicação · fotos e vídeos originais"]
+                })
+        }
+        OptionField {
+            visible: workspace.preferences.mode.indexOf("Vídeo") === 0
+            Layout.fillWidth: true
+            settings: true
+            field: ({
+                    key: "height",
+                    label: "Resolução máxima",
+                    kind: "select",
+                    choices: ["Melhor disponível", "2160p / 4K", "1440p", "1080p", "720p", "480p"]
+                })
+        }
+        OptionField {
+            visible: includeFps && !workspace.preferences.simple_download_ui && workspace.preferences.mode.indexOf("Vídeo") === 0
+            Layout.fillWidth: true
+            settings: true
+            field: ({
+                    key: "fps",
+                    label: "FPS máximo",
+                    kind: "select",
+                    choices: ["Original", "24 fps", "30 fps", "60 fps", "120 fps"]
+                })
+        }
+        OptionField {
+            visible: workspace.preferences.mode.indexOf("MP3") >= 0
+            Layout.fillWidth: true
+            settings: true
+            field: ({
+                    key: "mp3_quality",
+                    label: "Qualidade MP3",
+                    kind: "select",
+                    choices: ["320 kbps", "256 kbps", "192 kbps", "128 kbps", "96 kbps"]
+                })
+        }
+        OptionField {
+            visible: workspace.preferences.mode.indexOf("M4A") >= 0
+            Layout.fillWidth: true
+            settings: true
+            field: ({
+                    key: "m4a_quality",
+                    label: "Qualidade M4A",
+                    kind: "select",
+                    choices: ["256 kbps", "192 kbps", "128 kbps", "96 kbps"]
+                })
+        }
+    }
     OndaMenu {
         id: queueContext
         property string targetId: ""
@@ -172,68 +234,7 @@ ColumnLayout {
                     color: bridge.palette.text
                 }
             }
-            GridLayout {
-                visible: !workspace.preferences.simple_download_ui
-                Layout.fillWidth: true
-                columns: width > 850 ? 3 : 2
-                columnSpacing: 12
-                rowSpacing: 12
-                OptionField {
-                    visible: !workspace.preferences.simple_download_ui
-                    Layout.fillWidth: true
-                    settings: true
-                    field: ({
-                            key: "mode",
-                            label: "Formato",
-                            kind: "select",
-                            choices: ["Vídeo · melhor qualidade (MKV)", "Vídeo · MP4", "Áudio · original, sem recodificar", "Áudio · MP3 (320 kbps)", "Áudio · M4A (AAC)", "Áudio · FLAC", "Fotos · todas do carrossel", "Publicação · fotos e vídeos originais"]
-                        })
-                }
-                OptionField {
-                    visible: workspace.preferences.mode.indexOf("Vídeo") === 0
-                    Layout.fillWidth: true
-                    settings: true
-                    field: ({
-                            key: "height",
-                            label: "Resolução máxima",
-                            kind: "select",
-                            choices: ["Melhor disponível", "2160p / 4K", "1440p", "1080p", "720p", "480p"]
-                        })
-                }
-                OptionField {
-                    visible: workspace.preferences.mode.indexOf("Vídeo") === 0
-                    Layout.fillWidth: true
-                    settings: true
-                    field: ({
-                            key: "fps",
-                            label: "FPS máximo",
-                            kind: "select",
-                            choices: ["Original", "24 fps", "30 fps", "60 fps", "120 fps"]
-                        })
-                }
-                OptionField {
-                    visible: workspace.preferences.mode.indexOf("MP3") >= 0
-                    Layout.fillWidth: true
-                    settings: true
-                    field: ({
-                            key: "mp3_quality",
-                            label: "Qualidade MP3",
-                            kind: "select",
-                            choices: ["320 kbps", "256 kbps", "192 kbps", "128 kbps", "96 kbps"]
-                        })
-                }
-                OptionField {
-                    visible: workspace.preferences.mode.indexOf("M4A") >= 0
-                    Layout.fillWidth: true
-                    settings: true
-                    field: ({
-                            key: "m4a_quality",
-                            label: "Qualidade M4A",
-                            kind: "select",
-                            choices: ["256 kbps", "192 kbps", "128 kbps", "96 kbps"]
-                        })
-                }
-            }
+            DownloadOutputFields { includeFps: true }
             RowLayout {
                 Layout.fillWidth: true
                 Item {
@@ -341,13 +342,26 @@ ColumnLayout {
             onTextEdited: workspace.setOption("queueQuery", text)
         }
         ChoiceBox {
-            model: ["Todos", "Pendentes", "Em andamento", "Pausados", "Concluídos", "Com falha", "Cancelados"]
-            onActivated: workspace.setOption("queueState", ["Todos", "Na fila", "Em andamento", "Pausado", "Concluído", "Falhou", "Cancelado"][currentIndex])
+            visible: !page.completed
+            readonly property var states: ["Todos", "Na fila", "Em andamento", "Pausado", "Falhou", "Cancelado"]
+            model: ["Todos", "Pendentes", "Em andamento", "Pausados", "Com falha", "Cancelados"]
+            currentIndex: Math.max(0, states.indexOf(workspace.optionValue(workspace.optionsRevision, "queueState")))
+            onActivated: index => workspace.setOption("queueState", states[index])
+        }
+    }
+    RowLayout {
+        objectName: "downloadQueueOutput"
+        visible: page.queuePage && !page.completed
+        Layout.fillWidth: true
+        DownloadOutputFields {
+            Layout.fillWidth: true
         }
         ActionButton {
+            objectName: "startPendingDownloadsButton"
+            Layout.alignment: Qt.AlignBottom
             primary: true
             text: bridge.translate(workspace.activityValue(workspace.statusRevision, "running") ? "Cancelar" : "Baixar pendentes")
-            onClicked: workspace.invoke(workspace.activityValue(workspace.statusRevision, "running") ? "stop_queue" : "start_queue", {})
+            onClicked: workspace.invoke(workspace.activityValue(workspace.statusRevision, "running") ? "stop_queue" : "start_pending_downloads", {})
         }
     }
     Card {
@@ -495,6 +509,32 @@ ColumnLayout {
         }
     }
     RowLayout {
+        objectName: "downloadQueueSections"
+        visible: page.queuePage
+        Layout.fillWidth: true
+        spacing: 8
+        ActionButton {
+            objectName: "currentDownloadsTab"
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            primary: !page.completed
+            Accessible.role: Accessible.PageTab
+            Accessible.selected: primary
+            text: bridge.translate("Downloads")
+            onClicked: workspace.selectDownloadSection(false)
+        }
+        ActionButton {
+            objectName: "completedDownloadsTab"
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            primary: page.completed
+            Accessible.role: Accessible.PageTab
+            Accessible.selected: primary
+            text: bridge.translate("Concluídos")
+            onClicked: workspace.selectDownloadSection(true)
+        }
+    }
+    RowLayout {
         visible: !page.queuePage && workspace.linksModel.count > 0
         Layout.fillWidth: true
         Label {
@@ -520,6 +560,13 @@ ColumnLayout {
         spacing: Math.round(8 * bridge.spacing)
         model: page.queuePage ? workspace.queueModel : workspace.linksModel
         reuseItems: true
+        Connections {
+            target: page
+            function onCompletedChanged() {
+                if (page.queuePage)
+                    downloadList.positionViewAtBeginning()
+            }
+        }
 
         ScrollToTop {
             target: downloadList
@@ -796,8 +843,8 @@ ColumnLayout {
         EmptyState {
             anchors.fill: parent
             visible: page.queuePage && workspace.queueModel.count === 0
-            heading: bridge.translate("Nenhum download")
-            description: bridge.translate(workspace.optionValue(workspace.optionsRevision, "queueQuery") || workspace.optionValue(workspace.optionsRevision, "queueState") !== "Todos" ? "Nenhum item corresponde à busca ou ao filtro selecionado." : "Adicione links ou músicas para organizar seus próximos downloads.")
+            heading: bridge.translate(page.completed ? "Nenhum download concluído" : "Nenhum download na fila")
+            description: bridge.translate(workspace.optionValue(workspace.optionsRevision, "queueQuery") || workspace.optionValue(workspace.optionsRevision, "queueState") !== "Todos" ? "Nenhum item corresponde à busca ou ao filtro selecionado." : page.completed ? "" : "Adicione links ou músicas para organizar seus próximos downloads.")
         }
     }
 }

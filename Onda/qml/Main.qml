@@ -30,11 +30,14 @@ ApplicationWindow {
     DropArea {
         anchors.fill: parent
         onDropped: function (drop) {
-            workspace.receiveDrop({
+            if (workspace.receiveDrop({
                 urls: drop.urls,
-                text: drop.text || ""
-            });
-            drop.acceptProposedAction();
+                text: drop.text || "",
+                metadataBatch: shell.metadataBatchActive
+            }))
+                drop.acceptProposedAction();
+            else
+                drop.accepted = false;
         }
     }
     Shell {

@@ -546,6 +546,7 @@ def run_worker(config: dict) -> int:
                 ask_version,
                 automatic=bool(config.get("auto_match")),
                 confirm=bool(config.get("confirm_version")),
+                review_failed_match=bool(config.get("review_failed_youtube_match")),
             )
             url = match["source_url"]
             emit(
@@ -795,6 +796,7 @@ def run_worker(config: dict) -> int:
                 saved,
                 automatic=bool(config.get('auto_match')),
                 confirm=bool(config.get('confirm_version')),
+                review_failed_match=bool(config.get('review_failed_youtube_match')),
             )
         else:
             code = download_with_recovery(url, options, configure, saved)

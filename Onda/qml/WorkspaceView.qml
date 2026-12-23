@@ -6,6 +6,7 @@ Item {
     property string toolsMode: "images"
     property bool queueMode: false
     property string activeGroup: ""
+    readonly property bool metadataBatchActive: current === "metadata" && toolsLoader.item?.metadataTab === 1
     onActiveGroupChanged: if (bridge.animations) appear.restart()
     NumberAnimation {
         id: appear

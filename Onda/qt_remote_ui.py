@@ -10,7 +10,24 @@ import time
 import socket
 from collections import deque
 from pathlib import Path
-from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer
+from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
+
+FINAL_TRANSFER_NOTICES = {
+    'Enviado', 'Recebido', 'Falha no envio', 'Falha no recebimento', 'Envio cancelado',
+    'Envio recusado', 'A transferência expirou.', 'Dispositivo indisponível.',
+}
+
+
+def saved_remote_device_id(path):
+    try:
+        return uuid.UUID(hex=path.read_text(encoding='ascii').strip()).hex
+    except (OSError, ValueError):
+        identity = uuid.uuid4().hex
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(identity, encoding='ascii')
+        temporary.replace(path)
+        return identity
 
 
 class RemoteControl(QObject):
@@ -24,6 +41,8 @@ class RemoteControl(QObject):
         self.server = None
         self.error = ''
         self._computer_name = socket.gethostname()[:80] or 'ONDA PC'
+        self._device_id = ''
+        self._transfer_notice_deadlines = {}
         self._artwork_source = None
         self._artwork_slots = threading.BoundedSemaphore(2)
         self._addresses = []
@@ -36,6 +55,7 @@ class RemoteControl(QObject):
         self._handoff_closed = deque(maxlen=128)
         self._handoff_transport = 0
         self._handoff_entry = ''
+        self._handoff_file = None
         self._handoff_origin = ''
         self._handoff_deadline = 0.0
         self._search_cancel = threading.Event()
@@ -79,10 +99,17 @@ class RemoteControl(QObject):
         if self.server:
             return
         from remote_control import RemoteServer, lan_addresses
+        from remote_trust import RemoteTrust
 
         self.error = ''
         try:
-            self.server = RemoteServer()
+            if not self._device_id:
+                self._device_id = saved_remote_device_id(self.workspace.store.path.with_name('remote-device-id'))
+            trust = RemoteTrust(self.workspace.store.path.with_name('remote-trust.dpapi'))
+            self.server = RemoteServer(
+                device_id=self._device_id, trust=trust,
+                playback_imports=self.workspace.store.path.parent / 'playback-imports',
+            )
             self._lyrics_key = None
             self._lyrics_next = 0.0
             self.server.start()
@@ -92,13 +119,31 @@ class RemoteControl(QObject):
             self.refresh_queue()
             self.tick()
             self.timer.start()
+            enabled = self.workspace.store.path.with_name('remote-enabled')
+            try:
+                enabled.parent.mkdir(parents=True, exist_ok=True)
+                enabled.touch()
+            except OSError:
+                pass
         except OSError:
             self.server = None
             self.error = 'Não foi possível iniciar o controle remoto.'
         self.changed.emit()
 
     @Slot()
-    def stop(self):
+    def stop(self, remember_disabled=True):
+        if remember_disabled:
+            try:
+                self.workspace.store.path.with_name('remote-enabled').unlink(missing_ok=True)
+            except OSError:
+                pass
+        self._transfer_notice_deadlines.clear()
+        self.workspace.setOption('folderLibraryReceiveFolder', '')
+        self.workspace.setOption('folderLibrarySendStatus', '')
+        self.workspace.setOption('folderLibraryReceiveStatus', '')
+        self.workspace.setOption('folderLibraryDevices', [])
+        self.workspace.setOption('folderLibraryIncoming', {})
+        self.workspace.setOption('remoteConnectionRequest', {})
         self._search_cancel.set()
         self._search_revision += 1
         self._search_state = dict(busy=False, rows=[], message='', batch='')
@@ -124,9 +169,71 @@ class RemoteControl(QObject):
             threading.Thread(target=close_server, daemon=True).start()
         self.changed.emit()
 
+    def resume_if_enabled(self):
+        if self.workspace.store.path.with_name('remote-enabled').is_file():
+            self.start()
+
+    @Slot(str, bool)
+    def answerConnection(self, identity, accept):
+        server = self.server
+        if not server:
+            return
+        with server.lock:
+            request = server.library_sharing.remote_request()
+            if not request or request['id'] != identity or request['state'] != 'waiting':
+                return
+            request['state'] = 'accepted' if accept else 'declined'
+            if accept:
+                server.paired = True
+                server.last_seen = time.monotonic()
+        self.workspace.setOption('remoteConnectionRequest', {})
+        self.changed.emit()
+
+    def expire_transfer_notices(self, now):
+        for field in ('library_send_status', 'library_receive_status'):
+            status = getattr(self.server, field)
+            if status not in FINAL_TRANSFER_NOTICES:
+                self._transfer_notice_deadlines.pop(field, None)
+                continue
+            previous, deadline = self._transfer_notice_deadlines.get(field, ('', 0))
+            if previous != status:
+                self._transfer_notice_deadlines[field] = (status, now + 5)
+            elif now >= deadline:
+                setattr(self.server, field, '')
+                self._transfer_notice_deadlines.pop(field, None)
+
     def tick(self):
         if not self.server:
             return
+        with self.server.lock:
+            self.expire_transfer_notices(time.monotonic())
+            sharing = self.server.library_sharing
+            if sharing.target and not sharing.outgoing(sharing.target):
+                sharing.target = ''
+                self.server.library_files = {}
+                if self.server.library_send_status in ('Aguardando recebimento', 'Enviando'):
+                    self.server.library_send_status = 'A transferência expirou.'
+            peers = [dict(id=key, name=peer['name']) for key, peer in sharing.active_peers().items()]
+            offer = sharing.upload()
+            incoming = {}
+            if offer and offer['state'] == 'waiting':
+                incoming = {key: offer[key] for key in ('id', 'name', 'sender')}
+                incoming['seconds'] = max(1, math.ceil(offer['until'] - time.monotonic()))
+            request = sharing.remote_request()
+            connection = {}
+            if request and request['state'] == 'waiting':
+                connection = dict(id=request['id'], sender=request['sender'],
+                                  seconds=max(1, math.ceil(request['until'] - time.monotonic())))
+            transfers = (
+                ('folderLibrarySendStatus', self.server.library_send_status),
+                ('folderLibraryReceiveStatus', self.server.library_receive_status),
+                ('folderLibraryDevices', peers),
+                ('folderLibraryIncoming', incoming),
+                ('remoteConnectionRequest', connection),
+            )
+        for key, status in transfers:
+            if self.workspace.options.get(key) != status:
+                self.workspace.setOption(key, status)
         bridge = self.workspace.bridge
         for _ in range(8):
             try:
@@ -260,7 +367,7 @@ class RemoteControl(QObject):
                 device_name=self.server.name,
                 shuffle=bridge.queueShuffle,
                 repeat=bridge.queueRepeat,
-                features=5,
+                features=self.server.features,
                 transfer_record=self.transfer_record(),
                 handoff=dict(self._handoff),
                 title=str(state.get('title', ''))[:500],
@@ -292,6 +399,7 @@ class RemoteControl(QObject):
                     speed=effects.get('speed', 85),
                     reverb=effects.get('reverb', 25),
                     keep_pitch=bool(effects.get('keep_pitch')),
+                    pitch_shift=effects.get('pitch_shift', 0),
                 ),
                 effects_pending=bool(state.get('effects_pending')),
                 jukebox={
@@ -353,7 +461,10 @@ class RemoteControl(QObject):
         self._transfer_source_key = key
         stream = model.get('_stream')
         source = dict(track_id=self.track_id())
-        if self.transfer_record() and isinstance(stream, dict):
+        record = self.transfer_record()
+        if record and record.get('local_file'):
+            source['_local_path'] = bridge.playlist[bridge.queue_index]['source']
+        elif record and isinstance(stream, dict):
             url = stream.get('url', '')
             if (
                 isinstance(url, str)
@@ -387,6 +498,8 @@ class RemoteControl(QObject):
         if not 0 <= bridge.queue_index < len(bridge.playlist):
             return transferable_record(getattr(bridge, '_selected_record', None))
         entry = bridge.playlist[bridge.queue_index]
+        if entry.get('kind') == 'file' and entry.get('source'):
+            return {'local_file': True, 'title': str(bridge.state.get('title') or entry.get('title') or '')[:500]}
         if entry.get('kind') != 'catalog':
             return None
         return transferable_record(entry.get('record'))
@@ -394,6 +507,7 @@ class RemoteControl(QObject):
     def cancel_handoff(self):
         bridge = self.workspace.bridge
         identity = self._handoff_entry
+        path, self._handoff_file = self._handoff_file, None
         self._handoff_entry = ''
         self._handoff_deadline = 0.0
         if identity:
@@ -402,31 +516,62 @@ class RemoteControl(QObject):
                 -1,
             )
             if index >= 0 and index != bridge.queue_index:
-                bridge.removeQueued(index)
+                if path is not None:
+                    bridge.removeQueuedGroup([index], undoable=False)
+                else:
+                    bridge.removeQueued(index)
+            elif index == bridge.queue_index and index >= 0:
+                path = None
+        if path is not None:
+            from remote_control import discard_playback_file
+
+            discard_playback_file(path)
 
     def handoff_command(self, command, value):
+        from remote_control import discard_playback_file
+
         bridge = self.workspace.bridge
         identity = value['id']
+        local = command == 'handoff_local'
+        path = self.server.take_playback_upload(identity) if local else None
+        if local and path is None:
+            return
         if command == 'handoff_cancel' and self._handoff.get('id') != identity:
             self._handoff_closed.append(identity)
             return
         if identity in self._handoff_closed:
+            if path is not None:
+                discard_playback_file(path)
             return
-        if command == 'handoff_prepare':
+        if command == 'handoff_prepare' or local:
             if self._handoff.get('id') == identity:
+                if path is not None:
+                    discard_playback_file(path)
                 return
             if self._handoff.get('status') in ('preparing', 'ready', 'starting') or (
                 self._handoff.get('status') == 'released' and self._handoff_deadline
             ):
+                if path is not None:
+                    discard_playback_file(path)
                 return
             self.cancel_handoff()
-            before = {row['id'] for row in bridge.playlist}
-            if not bridge.enqueueRecords([value['record']]):
+            if local and value['origin'] != self.track_id():
+                discard_playback_file(path)
                 self._handoff = dict(id=identity, status='error')
                 return
+            before = {row['id'] for row in bridge.playlist}
+            self._handoff_file = path
+            if local:
+                bridge.enqueueFiles([QUrl.fromLocalFile(str(path))])
+            else:
+                bridge.enqueueRecords([value['record']])
             self._handoff_entry = next(
-                row['id'] for row in bridge.playlist if row['id'] not in before
+                (row['id'] for row in bridge.playlist if row['id'] not in before), ''
             )
+            if not self._handoff_entry:
+                self.cancel_handoff()
+                self._handoff = dict(id=identity, status='error')
+                return
             bridge._queue_priority = self._handoff_entry
             bridge.prepare_next_queued()
             self._handoff_deadline = time.monotonic() + 120
@@ -471,6 +616,7 @@ class RemoteControl(QObject):
                 or self.track_id() != self._handoff_origin
                 or time.monotonic() > self._handoff_deadline
             ):
+                self.cancel_handoff()
                 self._handoff = dict(id=identity, status='error')
                 return
             model = bridge._prepared[self._handoff_entry]
@@ -487,7 +633,11 @@ class RemoteControl(QObject):
                 return
             bridge.stop(reset_timer=False)
             bridge.playlist[index]['restore_seconds'] = value['position']
-            bridge.playQueued(index, auto_play=value['playing'])
+            if self._handoff_file is not None:
+                # The queue worker prepared the local file and its metadata already.
+                bridge.activate_queued(index, model, auto_play=value['playing'])
+            else:
+                bridge.playQueued(index, auto_play=value['playing'])
             if self.track_id() != self._handoff_entry or not bridge.state.get('ready'):
                 if getattr(bridge, '_autoplay_entry', None) == self._handoff_entry:
                     bridge._autoplay_entry = None
@@ -503,6 +653,7 @@ class RemoteControl(QObject):
             )
             self._handoff_transport = getattr(bridge, '_transport_revision', 0)
             self._handoff_entry = ''
+            self._handoff_file = None
             self._handoff_deadline = time.monotonic() + 12 if value['playing'] else 0.0
         elif command == 'handoff_release':
             if self._handoff.get('id') != identity and (

@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
-        receive(intent)
+        receive(intent, openAudio = savedInstanceState == null)
         setContent { OndaApp(model) }
     }
     override fun onStop() {
@@ -94,7 +94,7 @@ class MainActivity : ComponentActivity() {
         }
         return super.dispatchKeyEvent(event)
     }
-    private fun receive(intent: Intent?) {
+    private fun receive(intent: Intent?, openAudio: Boolean = true) {
         if (intent?.getBooleanExtra("open_remote", false) ==
             true
         ) {
@@ -117,6 +117,18 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == Intent.ACTION_SEND) OndaStore.sharedLink.value = intent.getStringExtra(
             Intent.EXTRA_TEXT
         ) ?: ""
+        if (openAudio && intent?.action == Intent.ACTION_VIEW) {
+            val uri = intent.data ?: return
+            if (uri.scheme != "content" || uri.authority == "$packageName.files") return
+            val mime = runCatching { intent.resolveType(this) }.getOrNull()
+            if (mime?.startsWith("audio/") != true && mime != "application/ogg" && mime != "application/x-ogg") return
+            model.importLocal(uri, "audio", dialog = true) { file ->
+                model.useInPlayback(
+                    JSONObject().put("_local_source", file.absolutePath)
+                        .put("title", importedAudioName(file.absolutePath))
+                )
+            }
+        }
     }
 }
 
@@ -180,6 +192,9 @@ val lightAccents = mapOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OndaApp(vm: OndaViewModel) {
+    val shareScope = rememberCoroutineScope()
+    val sharing = remember(shareScope) { LibraryShareController(OndaStore.context, shareScope) }
+    val approvalNotice by RemotePlaybackRuntime.approvalNotice.collectAsStateWithLifecycle()
     val remoteConnected by RemotePlaybackRuntime.connectedState.collectAsStateWithLifecycle()
     LaunchedEffect(remoteConnected) { if (remoteConnected) vm.playbackQueueOpen.value = false }
     val settings by OndaStore.settings.collectAsStateWithLifecycle()
@@ -275,7 +290,7 @@ fun OndaApp(vm: OndaViewModel) {
     var tab by rememberSaveable { mutableStateOf(homeTab) }
     var playbackReturnTab by rememberSaveable { mutableStateOf(homeTab) }
     LaunchedEffect(tab, tabs.toString()) {
-        if (tab != "Mais" &&
+        if (tab != "Mais" && tab != "Biblioteca de pastas" &&
             (0 until tabs.length()).none { tabs.getString(it) == tab }
         ) tab = homeTab
     }
@@ -361,7 +376,9 @@ fun OndaApp(vm: OndaViewModel) {
     val source = playback.model?.cleanString("source")?.takeIf { it.isNotBlank() }
         ?: restored?.cleanString("_local_source")?.takeIf { it.isNotBlank() }
         ?: restored?.cleanString("source_url").orEmpty().ifBlank { effectsSource }
-    val artwork = rememberArtworkForSource(vm, source, restored)
+    val localArtwork = rememberArtworkForSource(vm, source, restored)
+    val remotePlayback by RemotePlaybackRuntime.presentationState.collectAsStateWithLifecycle()
+    val artwork = remotePlayback.themeArtwork(localArtwork)
     val playbackAccent = rememberPlaybackBackgroundAccent(artwork, settings)
     val animatedTint = rememberAnimatedPlaybackTint(playbackAccent)
     val scheme = playbackTintedScheme(
@@ -410,6 +427,8 @@ fun OndaApp(vm: OndaViewModel) {
             }
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
+                LibraryShareNotice(sharing)
+                if (approvalNotice.isNotBlank()) UiText(approvalNotice, modifier = Modifier.padding(horizontal = 12.dp))
                 val inlineSearch = catalogSearching && tab == "Pesquisar" && !showSettings && !playbackQueueOpen
                 if (busy && !tools.running && !inlineSearch) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (tools.running) ToolCard(
@@ -477,7 +496,7 @@ fun OndaApp(vm: OndaViewModel) {
                                     "Pesquisar" -> SearchPage(vm, onConnectSpotify = {
                                         settingsCategory = "Contas"
                                         showSettings = true
-                                    })
+                                    }, onDownloadStarted = { tab = "Fila" })
 
                                     "Links e fila", "Fila" -> DownloadsHome(vm)
 
@@ -511,7 +530,7 @@ fun OndaApp(vm: OndaViewModel) {
                                         tab = "Metadados"
                                     })
 
-                                    "Biblioteca de pastas" -> FolderLibraryPage(vm) {
+                                    "Biblioteca de pastas" -> FolderLibraryPage(vm, sharing) {
                                         metadataUri = it.toString()
                                         tab = "Metadados"
                                     }
@@ -695,7 +714,7 @@ fun tabLabel(tab: String) = when (tab) {
                         "en"
                     ) "English" else value,
                     Modifier.weight(1f),
-                    maxLines = 1,
+                    maxLines = 2,
                     style = MaterialTheme.typography.bodyMedium
                 )
                 UiText("▾", Modifier.padding(start = 6.dp).clearAndSetSemantics {})
@@ -814,7 +833,7 @@ val modes = linkedMapOf(
     )
 }
 
-@Composable fun SearchPage(vm: OndaViewModel, onConnectSpotify: () -> Unit) {
+@Composable fun SearchPage(vm: OndaViewModel, onConnectSpotify: () -> Unit, onDownloadStarted: () -> Unit = {}) {
     val settings by OndaStore.settings.collectAsStateWithLifecycle()
     val queue by OndaStore.items.collectAsStateWithLifecycle()
     val searchQueue = remember(queue) { queue.filter { it.config.optString("_origin") == "search" } }
@@ -932,8 +951,11 @@ val modes = linkedMapOf(
             TrackDownloadDialog(track, settings, onDismiss = { downloadTrack = null }, onSubmit = { options, now ->
                 try {
                     val id = vm.queueTrack(track, options = options, origin = "search", immediate = now)
-                    if (now) DownloadService.start(OndaStore.context, id)
                     downloadTrack = null
+                    if (now) {
+                        DownloadService.start(OndaStore.context, id)
+                        onDownloadStarted()
+                    }
                 } catch (
                     error: Exception
                 ) {
@@ -1126,7 +1148,10 @@ internal fun displayReleaseDate(value: String): String {
     val playing by vm.previewActive.collectAsStateWithLifecycle()
     val playingUrl by vm.previewUrl.collectAsStateWithLifecycle()
     val url = record.cleanString("preview_url")
-    val thisPlaying = playing && playingUrl == url
+    val catalogUrl = record.cleanString("source_url")
+    val thisPlaying = if (url.isBlank()) {
+        catalogUrl.isNotBlank() && playingUrl == catalogUrl
+    } else playing && playingUrl == url
     var actions by remember { mutableStateOf(false) }
     Surface(
         Modifier.fillMaxWidth().onSecondaryClick(record.cleanString("source_url")) {
@@ -1200,13 +1225,12 @@ internal fun displayReleaseDate(value: String): String {
                             DropdownMenuItem(
                                 text = { UiText(if (thisPlaying) "Parar prévia" else "Ouvir prévia") },
                                 enabled =
-                                thisPlaying || url.isNotBlank(),
+                                thisPlaying || url.isNotBlank() || catalogUrl.isNotBlank(),
                                 onClick = {
                                     actions = false
-                                    if (thisPlaying) vm.stopPreview() else vm.preview(
-                                        url,
-                                        OndaStore.settings.value.optInt("search_preview", 25)
-                                    )
+                                    if (thisPlaying) vm.stopPreview()
+                                    else if (url.isBlank()) vm.previewYouTube(catalogUrl, record)
+                                    else vm.preview(url, OndaStore.settings.value.optInt("search_preview", 25))
                                 }
                             )
                             DropdownMenuItem(text = { UiText("Ver no catálogo") }, onClick = {
@@ -1446,8 +1470,7 @@ fun mediaClock(seconds: Long): String {
         rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) {
                 vm.importConversionBatch(uris) { files ->
-                    vm.appendEffectsFiles(files)
-                    if (source.isBlank()) files.firstOrNull()?.let { vm.effectsSource.value = it }
+                    vm.openPlaybackFiles(files)
                 }
             }
         }

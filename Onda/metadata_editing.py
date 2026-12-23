@@ -115,6 +115,7 @@ def preview(config, cancelled=lambda: False):
     for row in entries(config):
         if cancelled():
             raise InterruptedError('Operação cancelada.')
+        row_transfer = row.get('tag_transfer', transfer)
         fields = [
             dict(
                 key=key,
@@ -133,11 +134,11 @@ def preview(config, cancelled=lambda: False):
         )
         if (
             not cover
-            and transfer
+            and row_transfer
             and config.get('tag_transfer_cover', True)
-            and transfer.get('artwork')
+            and row_transfer.get('artwork')
         ):
-            image = transfer['artwork'][0]
+            image = row_transfer['artwork'][0]
             cover = 'data:' + image['mime'] + ';base64,' + image['data']
         explicit_artwork = 'batch_artwork' in row
         if explicit_artwork:
@@ -163,7 +164,7 @@ def preview(config, cancelled=lambda: False):
                     after='Capa selecionada' if cover else 'Sem capa',
                 )
             )
-        if transfer:
+        if row_transfer:
             fields.append(
                 dict(
                     key='__extras__',

@@ -156,6 +156,11 @@
   },
   {
     "category": "Downloads",
+    "label": "Revisar versões quando a escolha automática do YouTube falhar",
+    "keywords": "Abre a escolha manual quando houver versões plausíveis para revisar."
+  },
+  {
+    "category": "Downloads",
     "label": "Conferir e editar metadados antes de baixar",
     "keywords": " Spotify, Deezer e Apple Music fornecem metadados; o áudio correspondente é obtido do YouTube. Revisar metadados antes de baixar"
   },

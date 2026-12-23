@@ -18,6 +18,7 @@ PAGES = {
     'queue': 'Downloads',
     'images': 'Imagens',
     'converter': 'Conversor',
+    'folder_library': 'Biblioteca local',
     'playlists': 'Coleção',
     'history': 'Histórico',
     'effects': 'Reprodução',
@@ -65,7 +66,6 @@ class DesktopWorkspace(QObject):
     settingsRequested = Signal()
     settingsCategoryRequested = Signal(str)
     shortcutsRequested = Signal()
-    folderLibraryRequested = Signal()
     message = Signal(str, str)
     musicSelectionChanged = Signal()
     _event = Signal(str, object)
@@ -97,6 +97,10 @@ class DesktopWorkspace(QObject):
             field for field in self.fields if field['key'] != 'playback_tab_order'
         ]
         self.settings = dict(self.defaults, **bridge.preferences)
+        if 'folder_library_filters' not in bridge.preferences:
+            self.settings['folder_library_filters'] = bridge.store.load_display().get(
+                'folder_library_filters', {}
+            )
         self.settings['remember_settings'] = bridge.store.remember_enabled()
         self.settings['language'] = bridge.store.load_language()
         self._startup_language = self.settings['language']
@@ -243,6 +247,7 @@ class DesktopWorkspace(QObject):
             'playlistTitle': '',
             'queueQuery': '',
             'queueState': 'Todos',
+            'queueCompleted': False,
             'historyQuery': '',
             'historyKind': 'Todos',
             'silenceResults': [],
@@ -282,6 +287,7 @@ class DesktopWorkspace(QObject):
             'metadataBatchMatches': {},
             'metadataBatchPaste': False,
             'metadataBatchClipboardFields': {},
+            'metadataBatchClipboardSources': [],
             'metadata': {},
             'cover_path': '',
             'lyrics_path': '',
@@ -303,6 +309,7 @@ class DesktopWorkspace(QObject):
         self._metadata_transfer = None
         self._metadata_transfer_cover = ''
         self._metadata_clipboard_available = False
+        self._batch_cover_clipboard_available = False
         self.options['metadataUndoAvailable'] = __import__('metadata_undo').available()
         QGuiApplication.clipboard().dataChanged.connect(self.refresh_metadata_clipboard)
         self.refresh_metadata_clipboard()
@@ -384,6 +391,7 @@ class DesktopWorkspace(QObject):
         from qt_remote_ui import RemoteControl
 
         self.remote_control = RemoteControl(self)
+        self.bridge.changed.connect(self.load_opened_file_lyrics)
 
         first_page = next(
             (
@@ -526,8 +534,11 @@ class DesktopWorkspace(QObject):
     def _invalidate_activity(self):
         self._status_revision += 1
         self._activity_snapshot = None
+        self.activityRevisionChanged.emit()
 
-    @Property(int, notify=statusChanged)
+    activityRevisionChanged = Signal()
+
+    @Property(int, notify=activityRevisionChanged)
     def statusRevision(self):
         return self._status_revision
 
@@ -724,6 +735,7 @@ class DesktopWorkspace(QObject):
     def start(self):
         self.timer.start()
         self.setup_shell()
+        self.remote_control.resume_if_enabled()
         QGuiApplication.clipboard().dataChanged.connect(self.clipboard_changed)
         from ffmpeg_runtime import existing_folder
 
@@ -1922,9 +1934,12 @@ class DesktopWorkspace(QObject):
         elif action == 'add_links':
             if not self.options['links'].strip():
                 return
+            overrides = {'ui_origin': 'links', 'simple_download_ui': False}
+            if self.settings.get('simple_download_ui'):
+                overrides['fps'] = None
             added = self.enqueue(
                 self.options['links'].splitlines(),
-                overrides={'ui_origin': 'links'},
+                overrides=overrides,
                 start=bool(p.get('start')),
             )
             self.options['linksNotice'] = (
@@ -1950,6 +1965,8 @@ class DesktopWorkspace(QObject):
             self.queue_action('resume', p['id'])
         elif action == 'start_queue':
             self.start_queue()
+        elif action == 'start_pending_downloads':
+            self.start_pending_downloads()
         elif action == 'stop_queue':
             self.stop_queue()
         elif action == 'queue_reorder':
@@ -2031,23 +2048,10 @@ class DesktopWorkspace(QObject):
         elif action == 'open_file':
             QDesktopServices.openUrl(QUrl.fromLocalFile(p['path']))
         elif action == 'preview_catalog':
-            record = self.models['catalog'].rows[
-                int(p.get('index', self.options['selectedCatalog']))
-            ]
-            if (
-                self.player.active
-                and self.preview_kind == 'catalog'
-                and self.preview_source == record['source_url']
-            ):
-                self.stop_preview()
-            else:
-                self.start_preview(
-                    record.get('preview_url') or record['source_url'],
-                    'catalog',
-                    identity=record['source_url'],
-                    youtube=not bool(record.get('preview_url')),
-                    duration=int(self.settings['search_preview_duration'].split()[0]),
-                )
+            rows = self.models['catalog'].rows
+            index = int(p.get('index', self.options['selectedCatalog']))
+            if 0 <= index < len(rows):
+                self.preview_catalog_track(dict(rows[index]))
         elif action == 'stop_preview':
             self.stop_preview()
         elif action == 'load_playlist':
@@ -2117,6 +2121,18 @@ class DesktopWorkspace(QObject):
             self.pick(p['kind'], include_subfolders=p.get('includeSubfolders', False))
         elif action == 'convert':
             self.convert()
+        elif action == 'converter_remove_source':
+            sources = list(self.options['converterSources'])
+            index = p.get('index', -1)
+            if 0 <= index < len(sources) and sources[index] == p.get('source'):
+                removed = sources.pop(index)
+                self.cancel_task('detect_silence')
+                if removed not in sources:
+                    self.options['silenceResults'] = [
+                        row for row in self.options['silenceResults']
+                        if row['source'] != removed
+                    ]
+                self.setOption('converterSources', sources)
         elif action == 'detect_silence':
             if not self.options['converterSources']:
                 raise ValueError('Escolha um arquivo para analisar.')
@@ -2315,9 +2331,14 @@ class DesktopWorkspace(QObject):
             self.metadata_batch_cover_action(p)
         elif action == 'metadata_batch_edit':
             self.edit_metadata_batch(p)
+        elif action == 'metadata_batch_paste':
+            self.paste_metadata_batch(p)
+        elif action == 'metadata_batch_remove_cover':
+            self.stage_selected_batch_covers(self.metadata_batch_targets(p))
         elif action == 'metadata_batch_clear_paste':
             self._metadata_batch_transfer = None
             self.options['metadataBatchClipboardFields'] = {}
+            self.options['metadataBatchClipboardSources'] = []
             self.setOption('metadataBatchPaste', False)
         elif action.startswith('metadata_batch_'):
             self.metadata_batch_file_action(action, p)
@@ -2849,6 +2870,7 @@ class DesktopWorkspace(QObject):
             'image_gallery_thumbnail': 'Carregamento da imagem',
             'collection': 'Carregamento da playlist',
             'search': 'Pesquisa',
+            'catalog_preview': 'Ouvir prévia',
             'compare_collection': 'Conferência de arquivos locais',
             'check_matches': 'Conferência de versões',
             'release_date': 'Data de lançamento',
@@ -3048,9 +3070,39 @@ class DesktopWorkspace(QObject):
         )
 
     def folder_library_action(self, action, params):
+        if action in ('folder_library_receive', 'folder_library_stop_receive', 'folder_library_decline'):
+            server = self.remote_control.server
+            if server is None:
+                return
+            destination = None
+            if action == 'folder_library_receive':
+                from PySide6.QtWidgets import QFileDialog
+
+                folder = QFileDialog.getExistingDirectory(None, tr('Escolher pasta para receber do Android'))
+                if not folder or server is not self.remote_control.server:
+                    return
+                destination = Path(folder).resolve()
+            with server.lock:
+                request = server.library_sharing.upload()
+                if action != 'folder_library_stop_receive':
+                    if not request or request['id'] != params.get('id') or request['state'] != 'waiting':
+                        return
+                    request['state'] = 'accepted' if destination else 'declined'
+                elif request:
+                    request['state'] = 'declined'
+                server.library_destination = destination
+                server.library_receive_status = 'Aguardando envio' if destination else 'Envio recusado' if action == 'folder_library_decline' else ''
+            self.setOption('folderLibraryReceiveFolder', str(destination) if destination else '')
+            return
         if action == 'folder_library_play':
             self.selectPage('jukebox')
             self.bridge.openFile(QUrl.fromLocalFile(params['path']))
+            return
+        if action == 'folder_library_enqueue':
+            self.bridge.enqueueFiles([QUrl.fromLocalFile(params['path'])])
+            return
+        if action == 'folder_library_open_folder':
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(params['path']).parent)))
             return
         if action == 'folder_library_edit':
             self.selectPage('metadata')
@@ -3058,8 +3110,12 @@ class DesktopWorkspace(QObject):
             return
         if action == 'folder_library_share':
             server = self.remote_control.server
-            if server is None or not server.paired:
-                raise ValueError('Conecte o Android pelo painel Dispositivos primeiro.')
+            target = params.get('device')
+            if server is None:
+                raise ValueError('Dispositivo indisponível.')
+            with server.lock:
+                if target not in server.library_sharing.active_peers():
+                    raise ValueError('Dispositivo indisponível.')
             available = {row['path'] for row in self.options.get('folderLibraryRows', [])}
             paths = list(dict.fromkeys(params.get('paths', [])))
             if not 1 <= len(paths) <= 100 or any(path not in available for path in paths):
@@ -3067,11 +3123,26 @@ class DesktopWorkspace(QObject):
 
             def publish(files):
                 if self.remote_control.server is server and not server.revoked:
-                    with server.lock:
-                        server.library_files = files
-                    self.setOption('folderLibraryShareCount', len(files))
-                    self.notify('Transferência disponível no Android.')
+                    import secrets
+                    from folder_library import SHARE_LIFETIME
 
+                    with server.lock:
+                        if target not in server.library_sharing.active_peers():
+                            server.library_send_status = 'Dispositivo indisponível.'
+                            return
+                        server.library_files = files
+                        server.library_sent.clear()
+                        server.library_offer_id = secrets.token_hex(16)
+                        server.library_sharing.target = target
+                        server.library_sharing.outgoing_accepted = False
+                        server.library_sharing.outgoing_deadline = time.monotonic() + SHARE_LIFETIME
+                        server.library_send_status = 'Aguardando recebimento'
+
+            with server.lock:
+                server.library_files = {}
+                server.library_sent.clear()
+                server.library_sharing.target = ''
+                server.library_send_status = 'Preparando envio'
             self.run_task('folder_library_transfer', {'paths': paths}, publish)
             return
         if action == 'folder_library_clear_share':
@@ -3080,19 +3151,34 @@ class DesktopWorkspace(QObject):
             if server is not None:
                 with server.lock:
                     server.library_files = {}
-            self.setOption('folderLibraryShareCount', 0)
+                    server.library_sent.clear()
+                    server.library_sharing.target = ''
+                    server.library_send_status = 'Envio cancelado'
             return
 
         path = self.store.path.with_name('folder-library.json')
         folders = json.loads(path.read_text(encoding='utf8')) if path.exists() else []
         if action == 'folder_library_add':
-            from PySide6.QtWidgets import QFileDialog
+            if 'folders' in params:
+                incoming = params['folders']
+            else:
+                from PySide6.QtWidgets import QFileDialog
 
-            folder = QFileDialog.getExistingDirectory(None, tr('Abrir pasta'))
-            if not folder:
-                return
-            if folder not in folders:
-                folders.append(folder)
+                folder = QFileDialog.getExistingDirectory(None, tr('Abrir pasta'))
+                if not folder:
+                    return
+                incoming = [folder]
+            known = {os.path.normcase(os.path.realpath(folder)) for folder in folders}
+            added = False
+            for folder in incoming:
+                if not Path(folder).is_dir():
+                    continue
+                key = os.path.normcase(os.path.realpath(folder))
+                if key not in known:
+                    known.add(key)
+                    folders.append(folder)
+                    added = True
+            if added:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(folders), encoding='utf8')
         elif action == 'folder_library_remove':
@@ -3484,20 +3570,43 @@ class DesktopWorkspace(QObject):
         self._jobs_index_source = self.jobs
         self._jobs_index_count = len(self.jobs)
 
+    @Slot(bool)
+    def selectDownloadSection(self, completed):
+        if self.options['queueCompleted'] == completed:
+            return
+        self.options.update(queueCompleted=completed, queueState='Todos')
+        for job in self.jobs:
+            job['checked'] = False
+        self.clear_music_selection('queue')
+        self.clear_music_selection('links')
+        self.refresh_queue()
+
     def refresh_queue(self):
         self._index_jobs()
         query = self.options.get('queueQuery', '').casefold()
         state = self.options.get('queueState', 'Todos')
+        completed = self.options['queueCompleted']
         rows, links = [], []
         self._scheduled_pauses = []
         for job in self.jobs:
             if job['state'] == 'Pausado' and job.get('_pause_reason') == 'schedule':
                 self._scheduled_pauses.append(job)
             is_link = job.get('ui_origin') == 'links'
-            matches = (state == 'Todos' or job['state'] == state) and (
-                not query
-                or query in (job.get('display_name', '') + ' ' + job['url']).casefold()
+            matches = (
+                (job['state'] == 'Concluído') == completed
+                and (state == 'Todos' or job['state'] == state)
+                and (
+                    not query
+                    or query in (job.get('display_name', '') + ' ' + job['url']).casefold()
+                )
             )
+            if self._page == 'queue' and not matches and job.get('checked'):
+                job['checked'] = False
+                key = ('id', job['id'])
+                for model in ('queue', 'links'):
+                    self._music_selections.get(model, set()).discard(key)
+                    if self._music_anchors.get(model) == key:
+                        self._music_anchors.pop(model)
             if matches or is_link:
                 record = self.queue_record(job)
                 if matches:
@@ -3674,6 +3783,16 @@ class DesktopWorkspace(QObject):
         config.pop('_account', None)
         config.pop('_root', None)
         added = []
+        start_ids = set()
+        queued_by_key = (
+            {
+                queue_duplicate_key(job): job['id']
+                for job in self.jobs
+                if job['state'] == 'Na fila'
+            }
+            if start and not defer_start and config.get('detect_duplicates')
+            else {}
+        )
         duplicate_keys = batch.get('duplicate_keys') if batch is not None else None
         if duplicate_keys is None:
             duplicate_keys = (
@@ -3697,6 +3816,10 @@ class DesktopWorkspace(QObject):
                 queue_duplicate_key(job) if config.get('detect_duplicates') else None
             )
             if duplicate_key is not None and duplicate_key in duplicate_keys:
+                if duplicate_key in queued_by_key:
+                    start_ids.add(queued_by_key[duplicate_key])
+                elif start and not defer_start:
+                    self.notify('Este download já está em andamento ou foi concluído.')
                 continue
             job.update(
                 id=uuid.uuid4().hex,
@@ -3747,8 +3870,8 @@ class DesktopWorkspace(QObject):
             self.save_queue()
             if added:
                 self.notify(str(len(added)) + ' ' + tr('itens adicionados à fila'))
-        if start and added and not defer_start:
-            self.start_queue({job['id'] for job in added})
+        if start and not defer_start and (added or start_ids):
+            self.start_queue(start_ids | {job['id'] for job in added})
         return added
 
     def add_duplicate(self, job, start):
@@ -3757,6 +3880,41 @@ class DesktopWorkspace(QObject):
         self.save_queue()
         if start:
             self.start_queue({job['id']})
+
+    def start_pending_downloads(self):
+        from metadata import is_streaming_link
+
+        config = self.config()
+        qualities = {'mp3': config['mp3_quality'], 'm4a': config['m4a_quality']}
+        changed = False
+        for job in self.jobs:
+            if (
+                job['state'] != 'Na fila'
+                or job['id'] in self.active
+                or job.get('ui_operation')
+                or job.get('_operation')
+            ):
+                continue
+            mode = config['mode']
+            if is_streaming_link(job['url']):
+                if mode in ('photos', 'social'):
+                    continue
+                if mode in ('video', 'mp4'):
+                    mode = 'mp3'
+            output = dict(
+                mode=mode,
+                height=config['height'] if mode in ('video', 'mp4') else None,
+                audio_quality=qualities.get(mode),
+                simple_download_ui=False,
+            )
+            if any(job.get(key) != value for key, value in output.items()):
+                job.update(output)
+                job.pop('_queue_estimate', None)
+                changed = True
+        if changed:
+            self.refresh_queue()
+            self.save_queue()
+        self.start_queue()
 
     @Slot()
     def start_queue(self, scope=None):
@@ -3856,6 +4014,7 @@ class DesktopWorkspace(QObject):
                     in (
                         'auto_metadata',
                         'auto_match',
+                        'review_failed_youtube_match',
                         'confirm_version',
                         'ffmpeg',
                         'cookies_file',
@@ -3916,8 +4075,22 @@ class DesktopWorkspace(QObject):
         last_progress = 0.0
         try:
             if str(script).endswith('engine.py'):
-                from spotify_metadata import prepare_spotify_config
+                from spotify_metadata import prepare_spotify_config, spotify_track
 
+                record = config.get('catalog_record') or {}
+                link = spotify_track(config.get('url'))
+                row_id = str(record.get('id', ''))
+                # Older Qt jobs persisted the display row number as the track ID.
+                if (
+                    link
+                    and record.get('source_url') == link[1]
+                    and record.get('platform_key') == 'spotify'
+                    and 'platform_icon' in record
+                    and len(row_id) < 22
+                    and row_id.isascii()
+                    and row_id.isdecimal()
+                ):
+                    config = dict(config, catalog_record=dict(record, id=link[0]))
                 config = prepare_spotify_config(config, self.account)
             flags = process_options()
             flags['creationflags'] = flags.get('creationflags', 0) | priority_flags(
@@ -4177,6 +4350,10 @@ class DesktopWorkspace(QObject):
                 except Exception as error:
                     self.notify(error)
             elif identity == 'task_error':
+                if action == 'folder_library_transfer' and self.remote_control.server is not None:
+                    server = self.remote_control.server
+                    with server.lock:
+                        server.library_send_status = 'Falha no envio'
                 if action == 'update_tools':
                     from tool_status import updated, present, display
 
@@ -4410,11 +4587,23 @@ class DesktopWorkspace(QObject):
             paths = [path] if path else []
         if not paths:
             return
-        self.accept_files(kind, paths)
+        if kind == 'converter':
+            self.accept_files(kind, paths, append=True)
+        else:
+            self.accept_files(kind, paths)
 
-    def accept_files(self, kind, paths):
+    def accept_files(self, kind, paths, *, append=False):
         if kind == 'metadata_batch':
             self.load_metadata_batch(paths)
+            return
+        if kind == 'playlist_import':
+            from playlist_import import load_text
+            from playlist_files import load_csv
+
+            path = Path(paths[0])
+            raw = path.read_text(encoding='utf-8-sig')
+            loader = load_csv if path.suffix.lower() == '.csv' else load_text
+            self.collection_loaded(loader(raw, int(self.settings['playlist_limit'])))
             return
         if kind in ('effects', 'effects_queue'):
             if kind == 'effects' and paths:
@@ -4483,19 +4672,30 @@ class DesktopWorkspace(QObject):
         elif kind in ('social_cookies', 'youtube_cookies'):
             self.setSetting(kind, paths[0])
         elif kind == 'converter':
-            self.cancel_task('detect_silence')
-            self.options['converterSources'] = paths
-            self.options['silenceResults'] = []
             from video_converter import AUDIO_INPUT_EXTENSIONS
 
-            self.options['converterFormat'] = (
-                'MP3'
-                if any(
-                    Path(path).suffix.lower() in AUDIO_INPUT_EXTENSIONS
-                    for path in paths
-                )
-                else 'MP4'
+            previous = self.options['converterSources']
+            if append:
+                merged = list(previous)
+                known = {os.path.normcase(os.path.realpath(path)) for path in previous}
+                for path in paths:
+                    key = os.path.normcase(os.path.realpath(path))
+                    if key not in known:
+                        known.add(key)
+                        merged.append(path)
+                if len(merged) == len(previous):
+                    return
+                paths = merged
+            self.cancel_task('detect_silence')
+            self.options['converterSources'] = paths
+            audio_only = any(
+                Path(path).suffix.lower() in AUDIO_INPUT_EXTENSIONS for path in paths
             )
+            if not append or not previous:
+                self.options['silenceResults'] = []
+                self.options['converterFormat'] = 'MP3' if audio_only else 'MP4'
+            elif audio_only and self.options['converterFormat'] not in ('MP3', 'M4A', 'AAC'):
+                self.options['converterFormat'] = 'MP3'
         elif kind == 'effects':
             self.cancel_task('effects_load')
             self.stop_preview()
@@ -4702,6 +4902,9 @@ class DesktopWorkspace(QObject):
             self.options['metadataBatchMatches'].pop(source, None)
             self._batch_artwork_drafts.pop(source, None)
             self.options['metadataBatchArtworkChanges'] = list(self._batch_artwork_drafts)
+            self.options['metadataBatchClipboardSources'] = [
+                target for target in self.options['metadataBatchClipboardSources'] if target != source
+            ]
             self.setOption('metadataBatchRows', [item for item in rows if item is not row])
         elif action == 'metadata_batch_rename':
             self.rename_metadata_batch_file(row, params.get('name', ''))
@@ -4721,12 +4924,6 @@ class DesktopWorkspace(QObject):
             self.start_preview(source, 'metadata_batch', start=start, duration=duration - start, full_track=True)
         elif action == 'metadata_batch_copy':
             self.run_task('audio_tags_copy', {'source': source}, self.store_metadata_clipboard)
-        elif action == 'metadata_batch_paste':
-            from tag_transfer import decode
-
-            self._metadata_batch_transfer = decode(self.metadata_clipboard_text())
-            self.options['metadataBatchClipboardFields'] = self._metadata_batch_transfer['tags']
-            self.setOption('metadataBatchPaste', True)
         elif action in ('metadata_batch_identify_name', 'metadata_batch_identify_audio'):
             self.identify_metadata_batch_file(row, by_audio=action.endswith('_audio'))
 
@@ -4756,7 +4953,12 @@ class DesktopWorkspace(QObject):
             matches[updated] = matches.pop(previous)
         if previous in self._batch_artwork_drafts:
             self._batch_artwork_drafts[updated] = self._batch_artwork_drafts.pop(previous)
+            self._batch_artwork_drafts[updated]['source'] = updated
             self.options['metadataBatchArtworkChanges'] = list(self._batch_artwork_drafts)
+        self.options['metadataBatchClipboardSources'] = [
+            updated if source == previous else source
+            for source in self.options['metadataBatchClipboardSources']
+        ]
         self.options['metadataBatchRename'] = {'source': previous, 'target': updated}
         self.setOption('metadataBatchRows', [
             dict(item, source=updated, filename=target.name) if item is row else item
@@ -4823,7 +5025,7 @@ class DesktopWorkspace(QObject):
                 return
 
             def loaded(artwork):
-                self._batch_artwork = dict(artwork, source=source, index=next(
+                self._batch_artwork = self._batch_artwork_drafts.get(source) or dict(artwork, source=source, index=next(
                     (index for index, picture in enumerate(artwork['pictures']) if picture['type'] == 3), 0
                 ))
                 self.publish_batch_artwork()
@@ -4849,22 +5051,24 @@ class DesktopWorkspace(QObject):
         )
         self.optionsChanged.emit()
 
-    def stage_batch_artwork(self, artwork, pictures, index):
+    def validate_batch_artwork(self, artwork, pictures):
         if sum(len(picture['data']) for picture in pictures) > 14 * 1024 * 1024:
             raise ValueError(tr('As capas excedem o limite de tamanho.'))
         if artwork['family'] == 'id3' and len({picture['description'] for picture in pictures}) != len(pictures):
             raise ValueError(tr('As capas ID3 precisam ter descrições diferentes.'))
+
+    def stage_batch_artwork(self, artwork, pictures, index):
+        self.validate_batch_artwork(artwork, pictures)
         artwork.update(pictures=pictures, index=max(0, min(index, len(pictures) - 1)))
         self._batch_artwork_drafts[artwork['source']] = artwork
         self.publish_batch_artwork()
 
     def metadata_batch_cover_action(self, params):
-        import base64
         import json
-        from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData
+        from PySide6.QtCore import QMimeData
         from PySide6.QtGui import QImage
         from PySide6.QtWidgets import QFileDialog, QInputDialog
-        from batch_artwork import from_file, image_bytes, image_url
+        from batch_artwork import CLIPBOARD_MIME, from_file, image_bytes, image_url
 
         artwork = self._batch_artwork
         if not artwork or artwork['source'] != params.get('source'):
@@ -4873,7 +5077,6 @@ class DesktopWorkspace(QObject):
         pictures, index = list(artwork['pictures']), artwork['index']
         picture = pictures[index] if pictures else None
         clipboard = QGuiApplication.clipboard()
-        mime = 'application/vnd.onda.cover+json'
         parent = None
 
         if action == 'select':
@@ -4901,28 +5104,7 @@ class DesktopWorkspace(QObject):
                     added['description'] = next(str(number) for number in range(1, len(used) + 1) if str(number) not in used)
                 pictures.append(added)
         elif action == 'paste':
-            data = clipboard.mimeData()
-            if data and data.hasFormat(mime):
-                try:
-                    raw = bytes(data.data(mime))
-                    if len(raw) > 14 * 1024 * 1024:
-                        raise ValueError()
-                    added = json.loads(raw)
-                    if not 0 <= added['type'] <= 20 or not isinstance(added['description'], str) or QImage.fromData(image_bytes(added)).isNull():
-                        raise ValueError()
-                except (ValueError, TypeError, KeyError):
-                    raise ValueError(tr('A área de transferência não contém uma capa válida.')) from None
-            else:
-                path = self.clipboard_image_path()
-                image = QImage(path) if path else clipboard.image()
-                if image.isNull():
-                    raise ValueError(tr('A área de transferência não contém uma capa válida.'))
-                encoded = QByteArray()
-                buffer = QBuffer(encoded)
-                buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-                if not image.save(buffer, 'PNG'):
-                    raise ValueError(tr('A área de transferência não contém uma capa válida.'))
-                added = dict(data=base64.b64encode(bytes(encoded)).decode('ascii'), mime='image/png', type=3, description='')
+            added = self.metadata_batch_clipboard_cover()
             if picture:
                 pictures[index] = added
             else:
@@ -4931,7 +5113,7 @@ class DesktopWorkspace(QObject):
             return
         elif action in ('copy', 'cut'):
             data = QMimeData()
-            data.setData(mime, json.dumps(picture).encode('utf-8'))
+            data.setData(CLIPBOARD_MIME, json.dumps(picture).encode('utf-8'))
             image = QImage.fromData(image_bytes(picture))
             if not image.isNull():
                 data.setImageData(image)
@@ -4978,6 +5160,115 @@ class DesktopWorkspace(QObject):
             return
         self.stage_batch_artwork(artwork, pictures, index)
 
+    def metadata_batch_clipboard_cover(self):
+        import base64
+        import json
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+        from PySide6.QtGui import QImage
+        from batch_artwork import CLIPBOARD_MIME, image_bytes
+
+        clipboard = QGuiApplication.clipboard()
+        data = clipboard.mimeData()
+        invalid = tr('A área de transferência não contém uma capa válida.')
+        if data and data.hasFormat(CLIPBOARD_MIME):
+            try:
+                raw = bytes(data.data(CLIPBOARD_MIME))
+                if len(raw) > 14 * 1024 * 1024:
+                    raise ValueError()
+                picture = json.loads(raw)
+                if (type(picture['type']) is not int or not 0 <= picture['type'] <= 20
+                        or not isinstance(picture['description'], str)
+                        or not isinstance(picture['mime'], str)
+                        or QImage.fromData(image_bytes(picture)).isNull()):
+                    raise ValueError()
+                return picture
+            except (ValueError, TypeError, KeyError):
+                raise ValueError(invalid) from None
+        path = self.clipboard_image_path()
+        image = QImage(path) if path else clipboard.image()
+        if image.isNull():
+            raise ValueError(invalid)
+        encoded = QByteArray()
+        buffer = QBuffer(encoded)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        if not image.save(buffer, 'PNG'):
+            raise ValueError(invalid)
+        return dict(data=base64.b64encode(bytes(encoded)).decode('ascii'),
+                    mime='image/png', type=3, description='')
+
+    def metadata_batch_targets(self, params):
+        selected = set(params.get('sources', [params.get('source')]))
+        return [
+            row['source'] for row in self.options['metadataBatchRows']
+            if row['source'] in selected and not row.get('error')
+        ]
+
+    def paste_metadata_batch(self, params):
+        from tag_transfer import decode
+
+        sources = self.metadata_batch_targets(params)
+        if not sources:
+            return
+        if not params.get('coverOnly') and self.metadataClipboardAvailable:
+            transfer = decode(self.metadata_clipboard_text())
+            self._metadata_batch_transfer = transfer
+            self.options.update(metadataBatchClipboardFields=transfer['tags'],
+                                metadataBatchClipboardSources=sources)
+            self.setOption('metadataBatchPaste', True)
+            return
+
+        self.stage_selected_batch_covers(sources, self.metadata_batch_clipboard_cover())
+
+    def stage_selected_batch_covers(self, sources, picture=None):
+        if not sources:
+            return
+        drafts = self._batch_artwork_drafts
+        focused_artwork = self._batch_artwork or {}
+        focused_source = focused_artwork.get('source')
+
+        def loaded(artworks):
+            available = {row['source'] for row in self.options['metadataBatchRows'] if not row.get('error')}
+            updates = {}
+            for source in sources:
+                if source not in available:
+                    continue
+                artwork = drafts.get(source) or (
+                    focused_artwork if source == focused_source else artworks.get(source)
+                )
+                if artwork is None:
+                    continue
+                pictures = list(artwork['pictures'])
+                index = artwork.get('index', next(
+                    (index for index, item in enumerate(pictures) if item['type'] == 3), 0
+                ))
+                if picture is None:
+                    if not pictures:
+                        continue
+                    pictures.pop(index)
+                    index = min(index, max(0, len(pictures) - 1))
+                else:
+                    replacement = picture
+                    if artwork['family'] == 'id3' and any(
+                        position != index and item['description'] == picture['description']
+                        for position, item in enumerate(pictures)
+                    ):
+                        replacement = dict(picture, description=pictures[index]['description'])
+                    pictures[index:index + 1] = [replacement]
+                self.validate_batch_artwork(artwork, pictures)
+                updates[source] = dict(artwork, source=source, pictures=pictures, index=index)
+            drafts.update(updates)
+            focused = (self._batch_artwork or {}).get('source')
+            if focused in updates:
+                self._batch_artwork = updates[focused]
+                self.publish_batch_artwork()
+            else:
+                self.setOption('metadataBatchArtworkChanges', list(drafts))
+
+        action = 'metadata_batch_remove_cover' if picture is None else 'metadata_batch_paste_cover'
+        self.run_task(action, {'sources': [
+            source for source in sources if source not in drafts and source != focused_source
+        ]}, loaded)
+
     def edit_metadata_batch(self, params):
         from audio_library import FIELDS
 
@@ -4989,6 +5280,7 @@ class DesktopWorkspace(QObject):
         if not sources:
             raise ValueError(tr('Escolha um arquivo de áudio.'))
         transfer = getattr(self, '_metadata_batch_transfer', None)
+        pasted_sources = set(self.options['metadataBatchClipboardSources'])
         changes = {
             key: str(value)
             for key, value in dict(params.get('changes') or {}).items()
@@ -4998,8 +5290,8 @@ class DesktopWorkspace(QObject):
             artists = changes['artists']
             changes['artists'] = [value.strip() for value in artists.split(';') if value.strip()]
         matches = self.options['metadataBatchMatches']
-        if transfer:
-            changes = dict(transfer['tags'], **changes)
+        if not pasted_sources.intersection(sources):
+            transfer = None
         cover_path = self.options['metadataBatchCoverPath']
         drafts = self._batch_artwork_drafts
         if not changes and not cover_path and not transfer and not any(source in matches or source in drafts for source in sources):
@@ -5007,6 +5299,10 @@ class DesktopWorkspace(QObject):
         entries = []
         for source in sources:
             entry = dict(matches.get(source, {}), source=source)
+            if transfer and source in pasted_sources:
+                entry['changes'] = dict(entry.get('changes', {}), **transfer['tags'])
+            elif transfer:
+                entry['tag_transfer'] = None
             if source in drafts:
                 entry.update(batch_artwork=drafts[source]['pictures'], artwork_signature=drafts[source]['signature'])
             entries.append(entry)
@@ -5140,6 +5436,10 @@ class DesktopWorkspace(QObject):
     def metadataClipboardAvailable(self):
         return self._metadata_clipboard_available
 
+    @Property(bool, notify=metadataClipboardChanged)
+    def metadataBatchCoverClipboardAvailable(self):
+        return self._batch_cover_clipboard_available
+
     def metadata_clipboard_text(self):
         from tag_transfer import MIME
 
@@ -5151,6 +5451,7 @@ class DesktopWorkspace(QObject):
         )
 
     def refresh_metadata_clipboard(self):
+        from batch_artwork import CLIPBOARD_MIME
         from tag_transfer import decode
 
         try:
@@ -5158,8 +5459,11 @@ class DesktopWorkspace(QObject):
             available = True
         except (ValueError, UnicodeError):
             available = False
-        if available != self._metadata_clipboard_available:
+        mime = QGuiApplication.clipboard().mimeData()
+        cover_available = bool(mime and (mime.hasFormat(CLIPBOARD_MIME) or self.clipboardHasImage()))
+        if (available, cover_available) != (self._metadata_clipboard_available, self._batch_cover_clipboard_available):
             self._metadata_clipboard_available = available
+            self._batch_cover_clipboard_available = cover_available
             self.metadataClipboardChanged.emit()
 
     def copy_metadata_tags(self):
@@ -5530,18 +5834,12 @@ class DesktopWorkspace(QObject):
             )
             if not path:
                 return
-            raw = Path(path).read_text(encoding='utf-8-sig')
             if action == 'import_settings':
+                raw = Path(path).read_text(encoding='utf-8-sig')
                 for key, value in import_settings(json.loads(raw), 'windows').items():
                     self.setSetting(key, value)
             else:
-                from playlist_import import load_text
-                from playlist_files import load_csv
-
-                result = (
-                    load_csv if Path(path).suffix.lower() == '.csv' else load_text
-                )(raw, int(self.settings['playlist_limit']))
-                self.collection_loaded(result)
+                self.accept_files('playlist_import', [path])
             return
         path, _ = QFileDialog.getSaveFileName(
             None,
@@ -6040,7 +6338,7 @@ class DesktopWorkspace(QObject):
         if getattr(self, 'instagram_session', None):
             self.instagram_session.close()
         self.discord_presence.close()
-        self.remote_control.stop()
+        self.remote_control.stop(remember_disabled=False)
         self.save_playback_session()
         self.session_timer.stop()
         self.session_seek_timer.stop()
@@ -6091,8 +6389,11 @@ class DesktopWorkspace(QObject):
         mode = MODES.get(self.settings.get('playlist_mode'), 'mp3')
         if mode not in ('mp3', 'm4a', 'flac', 'original'):
             mode = 'mp3'
+        catalog_record = dict(record)
+        if '_catalog_id' in catalog_record:
+            catalog_record['id'] = catalog_record.pop('_catalog_id')
         return {
-            'catalog_record': record,
+            'catalog_record': catalog_record,
             'display_name': self.record_name(record),
             'playlist': False,
             'mode': mode,
@@ -6134,6 +6435,9 @@ class DesktopWorkspace(QObject):
                 overrides=overrides,
                 start=reply.get('start') is True,
             )
+            if reply.get('start') is True:
+                self.selectDownloadSection(False)
+                self.selectPage('queue')
 
         self.present_choice(
             uuid.uuid4().hex,
@@ -6264,6 +6568,16 @@ class DesktopWorkspace(QObject):
             source = 'onda-stream-' + hashlib.sha256(identity.encode()).hexdigest()
         return source
 
+    def load_opened_file_lyrics(self):
+        index = self.bridge.queue_index
+        if not 0 <= index < len(self.bridge.playlist) or self.bridge.playlist[index].get('kind') != 'file':
+            return
+        source = self.jukebox_lyrics_source()
+        if source and getattr(self, '_lyric_source', None) != source:
+            self.lyricsFrame(True, include_lines=False)
+        elif source and not getattr(self, '_jukebox_lyrics', []):
+            self._jukebox_lyrics = self.bridge.local_track_lyrics(source)
+
     @Slot(result='QVariantMap')
     @Slot(bool, result='QVariantMap')
     def lyricsClock(self, jukebox=True):
@@ -6302,7 +6616,7 @@ class DesktopWorkspace(QObject):
             from synced_lyrics import read_lrc
 
             try:
-                self._jukebox_lyrics = (
+                self._jukebox_lyrics = self.bridge.local_track_lyrics(source) or (
                     read_lrc(str(Path(source).with_suffix('.lrc')))
                     if (self.bridge.model or {}).get('source')
                     else []
@@ -6449,6 +6763,34 @@ class DesktopWorkspace(QObject):
         self.options.update(previewActive=False, effectsPaused=True)
         self.optionsChanged.emit()
 
+    def preview_catalog_track(self, record):
+        source = record['source_url']
+        if (
+            self.preview_kind == 'catalog'
+            and self.preview_source == source
+            and (self.player.active or 'catalog_preview' in self.tasks)
+        ):
+            self.stop_preview()
+            return
+        self.stop_preview()
+        duration = int(self.settings['search_preview_duration'].split()[0])
+        if record.get('preview_url'):
+            self.start_preview(record['preview_url'], 'catalog', identity=source,
+                               duration=duration)
+            return
+
+        self.preview_kind = 'catalog'
+        self.preview_source = source
+        self.options.update(previewKind='catalog', previewSource=source)
+        self.optionsChanged.emit()
+
+        def resolved(stream):
+            self.start_preview(stream['url'], 'catalog', identity=source, duration=duration,
+                               http_headers=stream['headers'])
+
+        self.notify('Procurando áudio para a prévia…')
+        self.run_task('catalog_preview', {'record': record}, resolved)
+
     def start_preview(self, source, kind, identity=None, processed=None, **options):
         self.preview_timer.stop()
         self.cancel_task('normalize_preview')
@@ -6474,6 +6816,8 @@ class DesktopWorkspace(QObject):
         self.effects_tails = []
         self.preview_timer.stop()
         self.cancel_task('normalize_preview')
+        if 'catalog_preview' in self.tasks:
+            self.cancel_task('catalog_preview')
         self.player.stop()
         self.preview_kind = ''
         self.preview_source = ''
@@ -6592,23 +6936,50 @@ class DesktopWorkspace(QObject):
             pitch_shift=self.options['pitch_shift'] if processed else 0,
         )
 
-    @Slot('QVariantMap')
+    @Slot('QVariantMap', result=bool)
     def receiveDrop(self, payload):
         paths = [
-            QUrl(url).toLocalFile()
-            for url in payload.get('urls', [])
-            if QUrl(url).isLocalFile()
+            Path(url.toLocalFile())
+            for value in payload.get('urls') or []
+            if (url := QUrl(value)).isLocalFile()
         ]
         if paths:
-            self.confirm(
-                'Abrir arquivos no ONDA',
-                str(len(paths)) + ' ' + tr('arquivos selecionados'),
-                lambda: (
-                    self.accept_files('converter', paths),
-                    self.selectPage('converter'),
-                ),
-            )
-            return
+            if self._page == 'folder_library':
+                folders = [path for path in paths if path.is_dir()]
+                if folders:
+                    self.invoke('folder_library_add', {'folders': [str(path) for path in folders]})
+                if len(folders) != len(paths):
+                    self.warn_incompatible_drop(paths, folders, tr('Pastas'))
+                return bool(folders)
+            from audio_library import AUDIO_TYPES
+            from video_converter import AUDIO_INPUT_EXTENSIONS, VIDEO_EXTENSIONS
+
+            target = {
+                'converter': ('converter', AUDIO_INPUT_EXTENSIONS | VIDEO_EXTENSIONS),
+                'metadata': ('metadata_batch' if payload.get('metadataBatch') else 'metadata', AUDIO_TYPES),
+                'jukebox': ('effects', AUDIO_INPUT_EXTENSIONS),
+                'images': ('image', {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg',
+                                     '.bmp', '.tif', '.tiff', '.avif', '.ico'}),
+                'playlists': ('playlist_import', {'.m3u', '.m3u8', '.csv', '.txt'}),
+            }.get(self._page)
+            if not target:
+                self.warn_incompatible_drop(paths, [])
+                return False
+            kind, extensions = target
+            compatible = [path for path in paths
+                          if path.suffix.lower() in extensions and path.is_file()]
+            if compatible:
+                try:
+                    files = [str(path) for path in compatible]
+                    if kind == 'converter':
+                        self.accept_files(kind, files, append=True)
+                    else:
+                        self.accept_files(kind, files)
+                except (OSError, ValueError) as error:
+                    self.notify(error, error=True)
+            if len(compatible) != len(paths):
+                self.warn_incompatible_drop(paths, compatible, ', '.join(sorted(extensions)))
+            return bool(compatible)
         from clipboard_links import recognize_link
 
         links = []
@@ -6620,6 +6991,16 @@ class DesktopWorkspace(QObject):
             self.confirm(
                 'Adicionar à fila', '\n'.join(links), lambda: self.enqueue(links)
             )
+        return bool(links)
+
+    def warn_incompatible_drop(self, paths, compatible, accepted_types=None):
+        accepted = set(compatible)
+        names = '\n'.join(f'• {path.name or path}' for path in paths if path not in accepted)
+        message = (
+            tr('Itens incompatíveis ignorados. Aceitos nesta página: {types}.').format(types=accepted_types)
+            if accepted_types else tr('Esta página não aceita arquivos ou pastas por arraste.')
+        )
+        self.message.emit(tr('ONDA'), f'{message}\n\n{names}')
 
     def decorate_record(self, row, index):
         from metadata import display_release_date
@@ -6631,6 +7012,7 @@ class DesktopWorkspace(QObject):
             **dict(
                 origin,
                 id=str(index),
+                _catalog_id=row.get('_catalog_id', row.get('id')),
                 artist=', '.join(row.get('artists', [])),
                 platform_icon=(
                     QUrl.fromLocalFile(
@@ -6748,6 +7130,13 @@ class DesktopWorkspace(QObject):
                 }
                 for index, key in enumerate(members)
             )
+            if group_key == 'tools':
+                position = next(
+                    (index + 1 for index, row in enumerate(rows) if row.get('key') == 'converter'),
+                    len(rows),
+                )
+                rows.insert(position, {'name': PAGES['folder_library'], 'key': 'folder_library',
+                                       'icon': chr(0xE8B7), 'canMoveUp': False, 'canMoveDown': False})
         return rows
 
     @Slot(str, result=str)

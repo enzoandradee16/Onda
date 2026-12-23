@@ -173,6 +173,7 @@ class PreviewPlayer:
         fade_in=0,
         fade_out=0,
         pitch_shift=0,
+        http_headers=None,
     ):
         duration = float(duration)
         if not math.isfinite(duration) or not (
@@ -196,7 +197,7 @@ class PreviewPlayer:
                     filters += f",afade=t=in:st=0:d={min(float(fade_in),duration):g}"
                 if fade_out:
                     filters += f",afade=t=out:st={max(0,duration-float(fade_out)):g}:d={min(float(fade_out),duration):g}"
-                headers = {}
+                headers = http_headers or {}
                 url = source
                 if youtube:
                     from yt_dlp import YoutubeDL
@@ -229,7 +230,7 @@ class PreviewPlayer:
                         "".join(
                             f"{key}: {value}\r\n"
                             for key, value in headers.items()
-                            if "\n" not in str(value)
+                            if not any(char in str(key) + str(value) for char in "\r\n")
                         ),
                     ]
                 command += [

@@ -3,6 +3,14 @@ package br.com.onda.mobile
 import org.json.JSONObject
 import java.net.URI
 
+internal fun isCatalogDownloadUrl(url: String): Boolean {
+    val host = runCatching { URI(url).host.orEmpty().lowercase().trimEnd('.') }.getOrDefault("")
+    return url.startsWith("spotify:") ||
+        host in listOf("open.spotify.com", "spotify.com", "www.spotify.com", "spotify.link",
+            "music.apple.com", "itunes.apple.com", "deezer.com", "www.deezer.com",
+            "link.deezer.com", "deezer.page.link")
+}
+
 internal fun effectiveDownloadOptions(value: JSONObject): JSONObject {
     val result = JSONObject(value.toString())
     if (result.optString("_operation").isNotBlank()) return result
@@ -15,10 +23,7 @@ internal fun effectiveDownloadOptions(value: JSONObject): JSONObject {
                     host.endsWith(".$it")
             }
     val simple = result.optBoolean("simple_download_ui", false)
-    val catalog =
-        url.startsWith("spotify:") ||
-            host in
-            listOf("open.spotify.com", "spotify.com", "www.spotify.com", "spotify.link", "music.apple.com", "itunes.apple.com", "deezer.com", "www.deezer.com", "link.deezer.com", "deezer.page.link")
+    val catalog = isCatalogDownloadUrl(url)
     if (social || simple) {
         result.put("height", JSONObject.NULL).put("fps", JSONObject.NULL)
         if (social) result.put(

@@ -5,6 +5,7 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -12,7 +13,21 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-internal data class PlaybackDevice(val address: String, val name: String)
+internal data class PlaybackDevice(val address: String, val name: String, val id: String = "") {
+    val key get() = id.ifBlank { address }
+}
+
+internal fun String.remoteDeviceId() = takeIf { length == 32 && all { it in '0'..'9' || it in 'a'..'f' } }.orEmpty()
+
+internal fun PlaybackDevice.matchesSaved(saved: PlaybackDevice): Boolean {
+    if (id.isNotBlank() && saved.id.isNotBlank()) return id == saved.id
+    if (address == saved.address) return true
+    if (saved.id.isNotBlank() || !name.equals(saved.name, ignoreCase = true)) return false
+    return runCatching {
+        val host = URI(address).host
+        host != null && host == URI(saved.address).host
+    }.getOrDefault(false)
+}
 
 /** Only run while the devices sheet is visible. Discovery never authenticates a PC. */
 internal suspend fun discoverPlaybackDevices(): List<PlaybackDevice> = withContext(Dispatchers.IO) {
@@ -46,9 +61,10 @@ internal suspend fun discoverPlaybackDevices(): List<PlaybackDevice> = withConte
                 ) return@runCatching
                 val address = remoteEndpoint("${packet.address.hostAddress}:${reply.optInt("port")}")
                 found[address] =
-                    PlaybackDevice(address, reply.optString("name", "ONDA PC").take(80).ifBlank { "ONDA PC" })
+                    PlaybackDevice(address, reply.optString("name", "ONDA PC").take(80).ifBlank { "ONDA PC" },
+                        reply.optString("device_id").remoteDeviceId())
             }
         }
     }
-    found.values.toList()
+    found.values.distinctBy(PlaybackDevice::key)
 }

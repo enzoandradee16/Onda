@@ -34,7 +34,8 @@ OndaScrollView {
     readonly property int inlineImageIndex: workspace.optionValue(workspace.optionsRevision,"imageGalleryIndex") || 0
     readonly property var inlineImage: inlineImages[inlineImageIndex] || ({})
     function navigateImage(delta) { var next=inlineImageIndex+delta; if(next>=0 && next<inlineImages.length)workspace.setOption("imageGalleryIndex",next) }
-    property bool audioOnly: workspace.optionValue(workspace.optionsRevision,"converterSources").some(function(path) { return /\.(mp3|m4a|aac|flac|wav|ogg|opus)$/i.test(path) })
+    readonly property var converterSources: workspace.optionValue(workspace.optionsRevision, "converterSources") || []
+    property bool audioOnly: converterSources.some(function(path) { return /\.(mp3|m4a|aac|flac|wav|ogg|opus)$/i.test(path) })
     clip: true
     contentWidth: availableWidth
     OndaMenu {id:toolActions;objectName:"toolContextMenu"
@@ -78,7 +79,67 @@ OndaScrollView {
                     ActionButton { Layout.row: page.mode==="images" && page.availableWidth<800 ? 1 : 0; Layout.column: 0; Layout.fillWidth: page.mode==="images" && page.availableWidth<800; objectName: "toolChooseFile"; primary: true; text: bridge.translate("Escolher arquivo"); onClicked: workspace.invoke("pick",{kind: page.mode === "effects" ? "effects" : page.mode === "images" ? "image" : page.mode}) }
                     OndaTextField { Layout.row: 0; Layout.column: page.availableWidth<800 ? 0 : 1; Layout.columnSpan: page.availableWidth<800 ? 2 : 1; Layout.preferredWidth: page.availableWidth; objectName:"imageLinkInput"; visible:page.mode==="images"; Layout.fillWidth:true; Layout.minimumWidth:100; placeholderText:bridge.translate("Link da imagem ou publicação");text:workspace.optionValue(workspace.optionsRevision,"imageUrl");onTextEdited:workspace.setOption("imageUrl",text) }
                     ActionButton { Layout.row: page.availableWidth<800 ? 1 : 0; Layout.column: page.availableWidth<800 ? 1 : 2; Layout.fillWidth: page.availableWidth<800; visible:page.mode==="images";text:bridge.translate("Colar imagem ou link");onClicked:workspace.invoke("image_paste",{}) }
-                    Label { visible:page.mode!=="images"; Layout.fillWidth: true; wrapMode: Text.Wrap; color: bridge.palette.muted; text: page.mode === "converter" ? workspace.optionValue(workspace.optionsRevision,"converterSources").join(" · ") : page.mode === "metadata" ? workspace.optionValue(workspace.optionsRevision,"metadataSources").join(" · ") : page.mode === "effects" ? workspace.optionValue(workspace.optionsRevision,"effectsSource") : workspace.optionValue(workspace.optionsRevision,"imageSource") }
+                    Label { visible:page.mode==="metadata"; Layout.fillWidth: true; wrapMode: Text.Wrap; color: bridge.palette.muted; text: workspace.optionValue(workspace.optionsRevision,"metadataSources").join(" · ") }
+                    Label {
+                        visible: page.mode === "converter" && page.converterSources.length > 0
+                        Layout.fillWidth: true
+                        color: bridge.palette.muted
+                        text: page.converterSources.length + " " + bridge.translate(page.converterSources.length === 1 ? "arquivo selecionado" : "arquivos selecionados")
+                    }
+                }
+                OndaListView {
+                    id: converterFiles
+                    objectName: "converterSelectedFiles"
+                    visible: page.mode === "converter" && count > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(count, 4) * rowHeight + Math.max(0, Math.min(count, 4) - 1) * spacing
+                    readonly property real rowHeight: Math.round(48 * bridge.fontScale)
+                    model: page.mode === "converter" ? page.converterSources : []
+                    spacing: 4
+                    clip: true
+                    delegate: Card {
+                        id: converterFile
+                        required property string modelData
+                        required property int index
+                        readonly property string normalizedPath: modelData.replace(/\\/g, "/")
+                        readonly property int separator: normalizedPath.lastIndexOf("/")
+                        width: converterFiles.contentAreaWidth
+                        height: converterFiles.rowHeight
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            LineIcon { glyph: "converter"; ink: bridge.palette.muted }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Label {
+                                    Layout.fillWidth: true
+                                    color: bridge.palette.text
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    text: converterFile.normalizedPath.slice(converterFile.separator + 1)
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    color: bridge.palette.muted
+                                    elide: Text.ElideMiddle
+                                    textFormat: Text.PlainText
+                                    text: converterFile.normalizedPath.slice(0, converterFile.separator + 1)
+                                }
+                            }
+                            QueueIconButton {
+                                objectName: "removeConverterFile"
+                                glyph: "close"
+                                text: bridge.translate("Remover") + " " + converterFile.normalizedPath.slice(converterFile.separator + 1)
+                                onClicked: workspace.invoke("converter_remove_source", {
+                                    index: converterFile.index,
+                                    source: converterFile.modelData
+                                })
+                            }
+                        }
+                    }
                 }
                 Label {visible:page.mode==="images" && !!workspace.optionValue(workspace.optionsRevision,"imageSource");Layout.fillWidth:true;elide:Text.ElideMiddle;text:workspace.optionValue(workspace.optionsRevision,"imageSource");color:bridge.palette.muted}
                 Label { text: bridge.translate(page.mode === "converter" ? "Selecione um ou vários arquivos para converter em lote." : page.mode === "metadata" ? "Edite os metadados e a capa do áudio." : page.mode === "images" ? "Converta imagens ou baixe fotos por link." : "Ajuste os efeitos e exporte a música inteira."); color: bridge.palette.muted; Layout.fillWidth: true; wrapMode: Text.Wrap }
@@ -167,14 +228,14 @@ OndaScrollView {
                 }
                 OndaSwitch { text: bridge.translate("Remover silêncio no início e no fim ao converter"); checked: workspace.optionValue(workspace.optionsRevision,"trimSilence"); onToggled: workspace.setOption("trimSilence",checked) }
                 Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: bridge.palette.muted; text: bridge.translate("Detecta trechos abaixo de −45 dB por pelo menos 0,3 segundo. O corte é opcional, preserva as pausas internas e mantém o arquivo original.") }
-                TaskButton { idleText: bridge.translate("Detectar silêncio"); operation: "detect_silence"; enabled: taskRunning || workspace.optionValue(workspace.optionsRevision,"converterSources").length > 0 }
+                RowLayout {
+                    TaskButton { objectName: "detectConverterSilence"; idleText: bridge.translate("Detectar silêncio"); operation: "detect_silence"; enabled: taskRunning || page.converterSources.length > 0 }
+                    TaskButton { objectName: "convertButton"; primary: true; idleText: bridge.translate(page.converterSources.length > 1 ? "Converter em lote" : "Converter"); enabled: taskRunning || page.converterSources.length > 0; operation: "convert"; taskNames: ["convert"] }
+                }
                 Repeater { model: workspace.optionValue(workspace.optionsRevision,"silenceResults") || []
                     Label { required property var modelData; Layout.fillWidth: true; wrapMode: Text.Wrap; color: modelData.error ? bridge.palette.error : bridge.palette.muted
                         text: modelData.source.split(/[\\/]/).pop()+": "+((modelData.error ? bridge.translateError(modelData.error) : "") || (modelData.silent ? bridge.translate("Arquivo inteiramente silencioso; recorte automático indisponível.") : bridge.translate("Silêncio inicial")+": "+modelData.leading.toFixed(2)+" s · "+bridge.translate("Silêncio final")+": "+modelData.trailing.toFixed(2)+" s"))
                     }
-                }
-                RowLayout {
-                    TaskButton { objectName: "convertButton"; primary: true; idleText: bridge.translate("Converter em lote"); enabled: taskRunning || workspace.optionValue(workspace.optionsRevision,"converterSources").length > 0; operation: "convert"; taskNames: ["convert"] }
                 }
             }
         }

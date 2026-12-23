@@ -14,9 +14,70 @@ import java.net.URL
 import java.security.MessageDigest
 
 private const val maximumLibraryFileBytes = 512L * 1024 * 1024
-private val libraryExtensions = setOf("mp3", "m4a", "flac", "wav", "ogg", "opus")
+private val libraryExtensions = setOf("mp3", "m4a", "flac", "wav", "ogg", "opus", "aac")
 
-private fun hashLibraryStream(
+internal fun isLibraryAudio(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in libraryExtensions
+
+internal suspend fun sendFolderTrack(
+    context: Context, uri: Uri, name: String, endpoint: String, token: String, offerId: String,
+) = withContext(Dispatchers.IO) {
+    val temporary = File.createTempFile("onda-upload-", ".part", context.cacheDir)
+    try {
+        val checkActive = { ensureActive() }
+        val size = temporary.outputStream().use { output ->
+            requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                hashLibraryStream(input, maximumLibraryFileBytes, checkActive) { buffer, count ->
+                    output.write(buffer, 0, count)
+                }.first
+            }
+        }
+        sendLibraryFile(temporary, size, "$endpoint/v1/library/upload?name=${Uri.encode(name)}&offer=$offerId", token)
+    } finally {
+        temporary.delete()
+    }
+}
+
+internal suspend fun sendPlaybackFile(file: File, endpoint: String, token: String, id: String) {
+    val name = file.name.replace(Regex("^audio-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-"), "")
+    require(isLibraryAudio(name)) { "Formato de áudio indisponível para transferência." }
+    sendLibraryFile(file, file.length(), "$endpoint/v1/handoff/upload?id=$id&name=${Uri.encode(name)}", token)
+}
+
+private suspend fun sendLibraryFile(file: File, size: Long, url: String, token: String): Unit =
+    withContext(Dispatchers.IO) {
+        require(size in 1..maximumLibraryFileBytes) { "Arquivo indisponível ou maior que 512 MiB." }
+        val connection = URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 5000
+            connection.readTimeout = 15000
+            connection.instanceFollowRedirects = false
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.setRequestProperty("Authorization", "Bearer $token")
+            connection.setRequestProperty("Content-Type", "application/octet-stream")
+            connection.setFixedLengthStreamingMode(size)
+            connection.outputStream.use { output ->
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(128 * 1024)
+                    while (true) {
+                        ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            if (connection.responseCode != 201) {
+                val response = connection.errorStream?.bufferedReader()?.use { it.readText() }
+                val message = runCatching { JSONObject(response.orEmpty()).optString("error") }.getOrNull()
+                error(message?.takeIf(String::isNotBlank) ?: "Não foi possível enviar ao PC.")
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+internal fun hashLibraryStream(
     input: InputStream,
     maximum: Long,
     checkActive: () -> Unit,
@@ -60,7 +121,7 @@ internal suspend fun receiveFolderLibrary(
         val size = file.getLong("size")
         require(id.matches(Regex("[0-9a-f]{64}")) && name.length in 1..255
             && name.none { it in "/\\:" || it.isISOControl() }
-            && name.substringAfterLast('.', "").lowercase() in libraryExtensions
+            && isLibraryAudio(name)
             && size in 1..maximumLibraryFileBytes) { "Arquivo inválido na transferência." }
         val stem = name.substringBeforeLast('.')
         val extension = name.substringAfterLast('.')

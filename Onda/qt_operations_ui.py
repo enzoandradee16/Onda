@@ -210,6 +210,10 @@ def perform(action, config, cancel, emit):
 
     if cancel.is_set():
         raise ValueError('Operação cancelada.')
+    if action == 'catalog_preview':
+        from online_audio import resolve
+
+        return resolve(config, config['record'], cancel.is_set)['_stream']
     if action in ('search', 'collection', 'check_matches', 'release_date'):
         value = client(config, cancel)
         try:
@@ -433,6 +437,14 @@ def perform(action, config, cancel, emit):
         from batch_artwork import load
 
         return load(config['source'])
+    if action in ('metadata_batch_paste_cover', 'metadata_batch_remove_cover'):
+        from batch_artwork import load
+
+        return {
+            source: load(source)
+            for source in config['sources']
+            if not cancel.is_set()
+        }
     if action == 'audio_read':
         from audio_library import read_audio, cover_preview
 

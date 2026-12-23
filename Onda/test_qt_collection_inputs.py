@@ -12,6 +12,27 @@ class CollectionInputTests(unittest.TestCase):
     tearDown = fixture.NativeDesktopTests.tearDown
     settle = fixture.NativeDesktopTests.settle
 
+    def test_spotify_album_queue_preserves_provider_track_ids(self):
+        from metadata import base_record
+        from spotify_search import cached_record
+
+        tracks = []
+        for prefix in ('A', 'B'):
+            identity = prefix * 22
+            url = 'https://open.spotify.com/track/' + identity
+            record = base_record('Spotify', identity, url, 'Spotify Web API')
+            tracks.append(dict(record, title=prefix, artists=['Artist'], album='Edition'))
+        self.ws.collection_loaded(dict(title='Edition', kind='album', tracks=tracks))
+
+        rows = self.ws.models['playlists'].rows
+        self.assertEqual([row['id'] for row in rows], ['0', '1'])
+        jobs = self.ws.enqueue_tracks(rows)
+        self.assertEqual(len(jobs), 2)
+        for job, track in zip(jobs, tracks):
+            record = cached_record(job['catalog_record'], job['url'])
+            self.assertEqual(record['id'], track['id'])
+            self.assertEqual(record['album'], 'Edition')
+
     def test_album_and_release_date_share_a_line_without_empty_separators(self):
         self.assertEqual(
             self.ws.albumReleaseText(

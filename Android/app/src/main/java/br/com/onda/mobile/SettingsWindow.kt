@@ -26,7 +26,7 @@ val categories = linkedMapOf(
     "Aparência" to
         listOf("simple_download_ui", "queue_card_size", "catalog_card_size", "history_card_size", "pure_black_separators", "pure_light_borders", "history_view", "theme", "accent", "playback_tab_order", "bottom_bar_order", "tab_order", "tab_group_order", "hidden_tabs", "interface_font", "interface_font_size", "interface_spacing"),
     "Downloads" to
-        listOf("wifi_only", "wifi_loss", "finish_action", "notification_controls", "auto_select_media", "social_best_quality", "detect_duplicates", "filename_template", "concurrent_downloads", "resume_downloads", "resume_queue", "normalize_volume", "schedule_enabled", "schedule_start", "schedule_stop", "mode", "audio_quality", "height", "fps", "playlist_limit", "link_playlist", "organization", "duplicate_policy", "output_uri", "auto_metadata", "auto_match", "review_metadata"),
+        listOf("wifi_only", "wifi_loss", "finish_action", "notification_controls", "auto_select_media", "social_best_quality", "detect_duplicates", "filename_template", "concurrent_downloads", "resume_downloads", "resume_queue", "normalize_volume", "schedule_enabled", "schedule_start", "schedule_stop", "mode", "audio_quality", "height", "fps", "playlist_limit", "link_playlist", "organization", "duplicate_policy", "output_uri", "auto_metadata", "auto_match", "review_failed_youtube_match", "review_metadata"),
     "Imagens" to listOf("image_format", "image_size", "image_width", "image_height", "keep_ratio"),
     "Áudio" to
         listOf(
@@ -662,6 +662,17 @@ val categories = linkedMapOf(
                                     }
                                     UiText(
                                         "Seleciona a gravação correspondente no YouTube. Não muda os dados do catálogo nem a revisão final.",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    SettingsDivider()
+                                    Toggle(
+                                        "Revisar versões quando a escolha automática do YouTube falhar",
+                                        settings.optBoolean("review_failed_youtube_match", true)
+                                    ) {
+                                        put("review_failed_youtube_match", it)
+                                    }
+                                    UiText(
+                                        "Abre a escolha manual quando houver versões plausíveis para revisar.",
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                     SettingsDivider()

@@ -87,6 +87,7 @@ class TransferTransactionTests(unittest.TestCase):
             _handoff_closed=deque(maxlen=128),
             _handoff_transport=0,
             _handoff_entry='',
+            _handoff_file=None,
             _handoff_origin='',
             _handoff_deadline=0,
         )

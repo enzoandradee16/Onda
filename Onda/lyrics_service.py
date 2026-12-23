@@ -156,6 +156,12 @@ def best_recording(rows, title, artist, album='', duration=0):
 
 
 def fetch_lyrics(source, record=None, cancel=None, session=None, alternatives=False):
+    if not alternatives and source:
+        from synced_lyrics import read_local_lyrics
+
+        rows, synced = read_local_lyrics(source)
+        if rows:
+            return {'lines': rows, 'synced': synced, 'word_synced': False}
     import requests
 
     cancel = cancel or threading.Event()

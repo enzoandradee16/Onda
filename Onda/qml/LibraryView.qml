@@ -185,11 +185,6 @@ ColumnLayout {
                 currentIndex: Math.max(0, model.indexOf(workspace.optionValue(workspace.optionsRevision, "provider")))
                 onActivated: workspace.setOption("provider", currentText)
             }
-            ActionButton {
-                visible: page.catalog
-                text: bridge.translate("Biblioteca de pastas")
-                onClicked: workspace.folderLibraryRequested()
-            }
             TaskButton {
                 Layout.fillWidth: page.catalog && page.width < 900 * bridge.fontScale
                 objectName: "libraryLoadButton"
@@ -798,6 +793,11 @@ ColumnLayout {
             required property var entry
             required property int index
             readonly property int actionIndex: page.catalog || page.history ? index : entry._source_row
+            readonly property bool previewing: page.catalog
+                && workspace.optionValue(workspace.optionsRevision, "previewKind") === "catalog"
+                && workspace.optionValue(workspace.optionsRevision, "previewSource") === entry.source_url
+                && (workspace.optionValue(workspace.optionsRevision, "previewActive")
+                    || workspace.activityValue(workspace.statusRevision, "busy").includes("catalog_preview"))
             width: ListView.view.contentAreaWidth
             height: page.tinyCards ? Math.round(64 * bridge.fontScale) : Math.max(page.history ? (page.smallCards ? 76 : page.cardSize === "Médio" ? 104 : 132) : page.catalog ? (page.smallCards ? 120 : page.cardSize === "Médio" ? 148 : 168) : (page.smallCards ? 132 : page.cardSize === "Médio" ? 160 : 192), trackDetails.implicitHeight + 24)
             color: rowCard.modifierSelected ? bridge.palette.selected : rowCard.surfaceColor
@@ -866,7 +866,7 @@ ColumnLayout {
                 }
                 OndaMenuItem {
                     visible: page.catalog
-                    text: bridge.translate("Ouvir prévia")
+                    text: bridge.translate(rowCard.previewing ? "Parar prévia" : "Ouvir prévia")
                     onTriggered: workspace.invoke("preview_catalog", {
                         index: rowCard.actionIndex
                     })
@@ -1019,6 +1019,7 @@ ColumnLayout {
                     color: bridge.palette.muted
                 }
                 PlaybackButton {
+                    objectName: page.catalog ? "catalogDownloadButton" : ""
                     glyph: page.history ? "play" : "down"
                     Accessible.name: bridge.translate(page.history ? "Abrir arquivo" : "Baixar agora")
                     ToolTip.visible: hovered
@@ -1030,6 +1031,15 @@ ColumnLayout {
                         model: page.catalog ? "catalog" : "playlists",
                         index: rowCard.actionIndex
                     })
+                }
+                PlaybackButton {
+                    objectName: "catalogPreviewButton"
+                    visible: page.catalog
+                    glyph: rowCard.previewing ? "stop" : "play"
+                    Accessible.name: bridge.translate(rowCard.previewing ? "Parar prévia" : "Ouvir prévia")
+                    ToolTip.visible: hovered
+                    ToolTip.text: Accessible.name
+                    onClicked: workspace.invoke("preview_catalog", {index: rowCard.actionIndex})
                 }
                 PlaybackButton {
                     glyph: "more"
@@ -1139,6 +1149,7 @@ ColumnLayout {
                         Layout.fillWidth: true
                         spacing: Math.round(10 * bridge.spacing)
                         ActionButton {
+                            objectName: page.catalog ? "catalogDownloadButton" : ""
                             primary: true
                             text: bridge.translate(page.history ? "Abrir arquivo" : "Baixar agora")
                             onClicked: workspace.invoke(page.history ? (rowCard.entry.is_image ? "history_preview" : "open_file") : "catalog_download", page.history ? {
@@ -1159,8 +1170,9 @@ ColumnLayout {
                             }
                         }
                         ActionButton {
-                            visible: false
-                            text: bridge.translate(workspace.optionValue(workspace.optionsRevision, "previewActive") && workspace.optionValue(workspace.optionsRevision, "previewKind") === "catalog" && workspace.optionValue(workspace.optionsRevision, "previewSource") === rowCard.entry.source_url ? "Parar prévia" : "Ouvir prévia")
+                            objectName: "catalogPreviewButton"
+                            visible: page.catalog
+                            text: bridge.translate(rowCard.previewing ? "Parar prévia" : "Ouvir prévia")
                             onClicked: workspace.invoke("preview_catalog", {
                                 index: rowCard.actionIndex
                             })

@@ -245,9 +245,13 @@ internal fun DownloadsHome(vm: OndaViewModel) {
         }
         if (!completed && queue.any { it.state == "Pendente" } &&
             !running
-        ) Button(onClick = {
-            DownloadService.start(OndaStore.context)
-        }, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) { UiText("Baixar pendentes") }
+        ) {
+            FormatOptions(settings, OndaStore::saveSettings, separated = true)
+            Button(onClick = {
+                OndaStore.applyPendingDownloadOutput()
+                DownloadService.start(OndaStore.context)
+            }, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) { UiText("Baixar pendentes") }
+        }
         if (running) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             UiText(
                 "Concluídos: $finished/${queue.size} · Restantes: ${queue.size-finished}",

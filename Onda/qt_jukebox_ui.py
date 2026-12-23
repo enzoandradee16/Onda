@@ -149,6 +149,10 @@ class JukeboxBridge(QObject):
         self.save_timer.setInterval(400)
         self.save_timer.timeout.connect(self.save_preferences)
         self._prepared = {}
+        self._local_tags = {}
+        self._local_reads = set()
+        self._local_selection = None
+        self._next_local_lyrics = None
         self._queue_cancel = {}
         self._queue_slots = threading.BoundedSemaphore(2)
         self._queue_current = None
@@ -269,6 +273,9 @@ class JukeboxBridge(QObject):
             else dict(self.model or {})
         )
         record['album'] = self._state.get('album') or record.get('album') or ''
+        if 0 <= self.queue_index < len(self.playlist) and self.playlist[self.queue_index].get('kind') == 'file':
+            record['title'] = self._state.get('title') or record.get('title') or ''
+            record['artist'] = self._state.get('artist') or record.get('artist') or ''
         record['cover_url'] = (
             record.get('cover_url') or (self.model or {}).get('cover_url') or ''
         )
@@ -420,8 +427,8 @@ class JukeboxBridge(QObject):
         )
         return max(0.0, self.sourceDuration - self.sourcePosition) / max(0.5, speed)
 
-    def normal_next_index(self):
-        if self.queue_repeat == 'Uma' and self.queue_index >= 0:
+    def normal_next_index(self, *, repeat_current=True):
+        if repeat_current and self.queue_repeat == 'Uma' and self.queue_index >= 0:
             return self.queue_index
         target = self.queue_index + 1
         while (
@@ -504,7 +511,8 @@ class JukeboxBridge(QObject):
             model.get('album') or record.get('album') or entry.get('album', '')
         )
         model['cover_url'] = (
-            model.get('cover_url') or record.get('cover_url') or entry.get('cover', '')
+            model.get('cover_url') or record.get('cover_url')
+            or (entry.get('cover', '') if not model.get('_cover') else '')
         )
         return model
 
@@ -604,8 +612,28 @@ class JukeboxBridge(QObject):
     def prepare_next_queued(self):
         if self.closed:
             return
+        target = self.normal_next_index()
+        upcoming_index = self.normal_next_index(repeat_current=False)
+        upcoming = self.playlist[upcoming_index] if upcoming_index is not None and upcoming_index != self.queue_index else {}
+        source = upcoming.get('source') if upcoming.get('kind') == 'file' else None
+        if self._next_local_lyrics and self._next_local_lyrics[0] != source:
+            previous, cancel = self._next_local_lyrics
+            current = (self.model or {}).get('source')
+            if previous != current:
+                cancel.set()
+            self._next_local_lyrics = None
+        if source and self.queue_index >= 0:
+            self.load_local_track_details(source, upcoming=True)
+        if 0 <= self.queue_index < len(self.playlist):
+            history = {row['id']: row for row in self.playlist if row.get('kind') == 'file'}
+            previous = next(
+                (history[key] for key in reversed(self._queue_history) if key in history
+                 and key != self.playlist[self.queue_index]['id']),
+                self.playlist[self.queue_index - 1] if self.queue_index > 0 else {},
+            )
+            if previous.get('kind') == 'file':
+                self.load_local_track_details(previous['source'])
         if self._queue_preparing:
-            target = self.normal_next_index()
             next_id = (
                 self._autoplay_entry
                 or getattr(self, '_queue_priority', None)
@@ -890,7 +918,7 @@ class JukeboxBridge(QObject):
         self.removeQueuedGroup([index])
 
     @Slot('QVariantList')
-    def removeQueuedGroup(self, indices):
+    def removeQueuedGroup(self, indices, *, undoable=True):
         indices = sorted(
             {index for index in indices if 0 <= index < len(self.playlist)}
         )
@@ -902,10 +930,11 @@ class JukeboxBridge(QObject):
             and self.autoplay_revision is not None
         ):
             self.cancelOperation()
-        self._removed_queue_entry = [
-            (index, dict(self.playlist[index])) for index in indices
-        ]
-        self._queue_undo_timer.start()
+        if undoable:
+            self._removed_queue_entry = [
+                (index, dict(self.playlist[index])) for index in indices
+            ]
+            self._queue_undo_timer.start()
         for index in reversed(indices):
             removed = self.playlist.pop(index)
             identity = removed['id']
@@ -1049,7 +1078,42 @@ class JukeboxBridge(QObject):
             return
         self._autoplay_requested = bool(auto_play)
         entry = self.playlist[index]
+        if index != self.queue_index:
+            self._local_selection = None
+            if self.queue_index >= 0 and entry['kind'] == 'file' and entry['source'] not in self._local_tags:
+                self._local_selection = (entry['id'], auto_play, self._history_back)
+                self._autoplay_entry = None
+                self._history_back = False
+                self.load_local_track_details(entry['source'])
+                return
         model = self._prepared.get(entry['id'])
+        if model is not None and entry['kind'] == 'file' and not model.get('_cover'):
+            details = self._local_tags.get(entry['source'])
+            if details and details['cover']:
+                model['_cover'] = details['cover']
+        if model is None and auto_play and entry['kind'] == 'file':
+            from audio_library import read_audio
+
+            if entry.get('analysis') == 'error':
+                entry.update(analysis='pending', error='')
+            details = self._local_tags.get(entry['source'])
+            if details is None:
+                try:
+                    metadata = read_audio(entry['source'])
+                except (OSError, ValueError):
+                    metadata = {}
+            else:
+                metadata = details['record']
+            model = dict(
+                _stream={'url': ''}, _local_playback=entry['source'], source=entry['source'],
+                _cover=details['cover'] if details is not None else '',
+                links=0, neighbors=[[]], beats=[0.0, metadata.get('duration') or 0.0],
+                title=entry['title'], media_title=metadata.get('title') or entry['title'],
+                media_artist=', '.join(metadata.get('artists', [])),
+                album=metadata.get('album', ''), duration=metadata.get('duration') or 0,
+            )
+            self._autoplay_entry = None
+            self._queue_priority = entry['id']
         if model is None:
             if self._switch_pending is not None:
                 self._switch_after = entry['id']
@@ -1058,7 +1122,7 @@ class JukeboxBridge(QObject):
                 self.retryQueued(index)
             self.prepare_next_queued()
             return
-        if model.get('_stream') and not self.can_stream():
+        if model.get('_stream') and not model.get('_local_playback') and not self.can_stream():
             self._prepared.pop(entry['id'], None)
             entry['analysis'] = 'pending'
             self._autoplay_entry = entry['id']
@@ -1085,6 +1149,8 @@ class JukeboxBridge(QObject):
             self.handle_event(self.revision, 'result', model)
             if auto_play:
                 self.playPause()
+            if model.get('_local_playback'):
+                self.load_local_track_details(entry['source'])
             self.queueChanged.emit()
             self.changed.emit()
             self.prepare_next_queued()
@@ -1119,15 +1185,61 @@ class JukeboxBridge(QObject):
             return
         self.activate_queued(index, model, auto_play=auto_play)
 
-    def activate_queued(self, index, model, *, auto_play=True):
-        self.remember_current()
+    def load_local_track_details(self, source, *, upcoming=False):
+        if source in self._local_reads or source in self._local_tags:
+            return
+        self._local_reads.add(source)
+        cancel = threading.Event()
+        if upcoming:
+            self._next_local_lyrics = (source, cancel)
+
+        def worker():
+            from audio_library import cover_preview, read_audio
+            from synced_lyrics import read_local_lyrics
+
+            try:
+                record = read_audio(source)
+            except (OSError, ValueError):
+                record = {}
+            try:
+                lines, _ = read_local_lyrics(source)
+            except (OSError, ValueError):
+                lines = []
+            payload = dict(record=record, cover=cover_preview(source, size=480), lyrics=lines)
+            self.emit(0, 'local_track_details', (source, payload))
+            if upcoming and not lines and record.get('title') and record.get('artists'):
+                from lyrics_service import fetch_lyrics
+
+                try:
+                    result = fetch_lyrics(source, record, cancel)
+                except Exception:
+                    return
+                if not cancel.is_set():
+                    self.emit(0, 'local_track_lyrics', (source, result.get('lines', [])))
+
+        self.start_worker(worker)
+
+    def local_track_lyrics(self, source):
+        return self._local_tags.get(source, {}).get('lyrics', [])
+
+    def activate_queued(self, index, model, *, auto_play=True, continuation=False):
+        if not continuation:
+            self.remember_current()
+        elif self.model:
+            for field in ('_cover', 'cover_url'):
+                if self.model.get(field):
+                    model[field] = self.model[field]
         outgoing = None
         if (
             auto_play
             and (self.model or {}).get('_stream')
             and self._state['playing']
             and not self.paused.is_set()
-            and self.preferences.get('jukebox_gradual_transition', True)
+            and (
+                continuation
+                or (not self.model.get('_local_playback')
+                    and self.preferences.get('jukebox_gradual_transition', True))
+            )
         ):
             from qt_online_playback_ui import OnlinePlayback
 
@@ -1140,9 +1252,9 @@ class JukeboxBridge(QObject):
         self.handle_event(self.revision, 'result', model)
         restored = self.playlist[index].pop('restore_seconds', 0)
         if restored:
-            self.seekSeconds(restored)
+            self.seekSeconds(restored, continuation=continuation)
         if auto_play:
-            self.playPause()
+            self.playPause(continuation=continuation)
         self.queueChanged.emit()
         self.changed.emit()
         self.prepare_next_queued()
@@ -1232,7 +1344,7 @@ class JukeboxBridge(QObject):
 
     @Slot()
     def nextTrack(self):
-        anchor = self._autoplay_entry or self._switch_after or self._switch_pending
+        anchor = (self._local_selection[0] if self._local_selection else None) or self._autoplay_entry or self._switch_after or self._switch_pending
         target = next(
             (i + 1 for i, row in enumerate(self.playlist) if row['id'] == anchor),
             self.queue_index + 1,
@@ -1384,14 +1496,15 @@ class JukeboxBridge(QObject):
         return self.sourceDuration
 
     @Slot(float)
-    def seekSeconds(self, seconds):
+    def seekSeconds(self, seconds, continuation=False):
         if not math.isfinite(float(seconds)):
             return
         seconds = max(0, min(float(seconds), self.sourceDuration))
         section = self.repeatSection
         if len(section) == 2 and not section[0] <= seconds < section[1]:
             seconds = section[0]
-        self._transport_revision += 1
+        if not continuation:
+            self._transport_revision += 1
         if self.model is None and 0 <= self.queue_index < len(self.playlist):
             self.playlist[self.queue_index]['restore_seconds'] = seconds
             self.positionChanged.emit()
@@ -1984,7 +2097,7 @@ class JukeboxBridge(QObject):
 
     def prepare_stream_effects(self):
         job = getattr(self, '_stream_preparation', None)
-        if not (self.model or {}).get('_stream') or self.can_stream():
+        if not (self.model or {}).get('_stream') or self.model.get('_local_playback') or self.can_stream():
             if job:
                 job.cancel()
                 self._stream_preparation = None
@@ -2027,12 +2140,16 @@ class JukeboxBridge(QObject):
                 return
             seconds = self.sourcePosition
             running = self._state['playing'] and not self.paused.is_set()
-            self.stop(reset_timer=False)
-            self.handle_event(self.revision, 'result', job.model)
-            self.seekSeconds(seconds)
+            if 0 <= self.queue_index < len(self.playlist):
+                self.playlist[self.queue_index]['restore_seconds'] = seconds
+                self.activate_queued(self.queue_index, job.model, auto_play=running, continuation=True)
+            else:
+                self.stop(reset_timer=False)
+                self.handle_event(self.revision, 'result', job.model)
+                self.seekSeconds(seconds, continuation=True)
+                if running:
+                    self.playPause(continuation=True)
             self.update_state(effects_pending=False, effects_error='')
-            if running:
-                self.playPause()
             return
         if kind == 'queue_progress':
             owner = value['owner']
@@ -2130,6 +2247,17 @@ class JukeboxBridge(QObject):
                         auto_play = getattr(self, '_autoplay_requested', True)
                         self._autoplay_entry = None
                         self.playQueued(self.playlist.index(entry), auto_play=auto_play)
+                    elif (
+                        (self.model or {}).get('_local_playback') == entry.get('source')
+                        and self.model.get('_local_playback')
+                        and self.playlist.index(entry) == self.queue_index
+                    ):
+                        entry['restore_seconds'] = self.sourcePosition
+                        self.activate_queued(
+                            self.queue_index, model,
+                            auto_play=self._state['playing'] and not self._state['paused'],
+                            continuation=True,
+                        )
                 elif self._autoplay_entry == entry['id']:
                     self._autoplay_entry = None
                     self.update_state(status=entry['error'], status_error=True)
@@ -2137,6 +2265,42 @@ class JukeboxBridge(QObject):
             self.preparationChanged.emit()
             self.changed.emit()
             self.prepare_next_queued()
+            return
+        if kind == 'local_track_details':
+            source, details = value
+            self._local_reads.discard(source)
+            self._local_tags[source] = details
+            if len(self._local_tags) > 6:
+                self._local_tags.pop(next(iter(self._local_tags)))
+            selection = self._local_selection
+            if selection:
+                identity, auto_play, history_back = selection
+                index = next((i for i, row in enumerate(self.playlist) if row['id'] == identity), -1)
+                if index < 0 or self.playlist[index].get('source') == source:
+                    self._local_selection = None
+                    if index >= 0:
+                        self._history_back = history_back
+                        self.playQueued(index, auto_play=auto_play)
+            cover = details['cover']
+            if (
+                0 <= self.queue_index < len(self.playlist)
+                and (self.model or {}).get('_local_playback') == source
+                and cover
+            ):
+                self.model['_cover'] = cover
+                url = 'data:image/png;base64,' + cover
+                self.playlist[self.queue_index]['cover'] = url
+                self.update_state(cover=url)
+                self.queueChanged.emit()
+                self.sync_media()
+            self.changed.emit()
+            return
+        if kind == 'local_track_lyrics':
+            source, lines = value
+            if source in self._local_tags and lines:
+                self._local_tags[source]['lyrics'] = lines
+                if (self.model or {}).get('source') == source:
+                    self.changed.emit()
             return
         if kind == 'queue_info':
             entry = next(
@@ -2224,7 +2388,7 @@ class JukeboxBridge(QObject):
                         value, self.playlist[self.queue_index]
                     )
                 self.model = value
-                if 0 <= self.queue_index < len(self.playlist):
+                if 0 <= self.queue_index < len(self.playlist) and not value.get('_local_playback'):
                     self._prepared[self.playlist[self.queue_index]['id']] = value
                 self.flow = []
                 self.used_edges = set()
@@ -2441,8 +2605,9 @@ class JukeboxBridge(QObject):
             self.sync_media()
 
     @Slot()
-    def playPause(self):
-        self._transport_revision += 1
+    def playPause(self, continuation=False):
+        if not continuation:
+            self._transport_revision += 1
         if self._state['playing']:
             if self.paused.is_set():
                 self.playbackRequested.emit()
@@ -2479,7 +2644,7 @@ class JukeboxBridge(QObject):
         switch_requests = self._switch_requests
         envelope = self.online
         envelope.worker_cancel = cancel
-        self._fade_initial = envelope.outgoing is None
+        self._fade_initial = not continuation and envelope.outgoing is None
         self._elapsed = 0
         self._track_started = 0
         self._jumps = 0
@@ -2581,7 +2746,7 @@ class JukeboxBridge(QObject):
 
                 output = PcmOutput(progress=progress)
                 output.gain = lambda: self.playback_gain() * envelope.gain()
-                if self.preferences.get('jukebox_gradual_transition', True):
+                if not continuation and self.preferences.get('jukebox_gradual_transition', True):
                     output.last_gain = 0.0
                 while not cancel.is_set():
                     if not session.transitioning and not switch_requests.empty():
@@ -2636,7 +2801,9 @@ class JukeboxBridge(QObject):
                         repeat_range=self.repeatSection,
                         repeat_cache=(self.model or {}).get('cache') or '',
                     )
-                    if (
+                    if continuation and part['pcm'] and envelope.outgoing is not None:
+                        envelope.finish_overlap()
+                    elif (
                         part['pcm']
                         and envelope.outgoing is not None
                         and envelope.fade_in is None
@@ -2727,6 +2894,8 @@ class JukeboxBridge(QObject):
 
     @Slot()
     def stop(self, reset_timer=True):
+        if reset_timer:
+            self._local_selection = None
         self.cancelled.set()
         self.online.cancel()
         if reset_timer:
@@ -2867,6 +3036,8 @@ class JukeboxBridge(QObject):
         self.save_preferences()
         for cancel in self._queue_cancel.values():
             cancel.set()
+        if self._next_local_lyrics:
+            self._next_local_lyrics[1].set()
         if self.media:
             self.media.close()
             self.media = None

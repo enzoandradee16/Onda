@@ -12,6 +12,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
@@ -509,17 +512,20 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    fun loadEffectsInfo(sources: List<String>, retryErrors: Boolean = false) {
+    fun loadEffectsInfo(sources: List<String>, retryErrors: Boolean = false, localPlayback: Boolean = false) {
         for (source in sources) {
             val cached = effectsInfo.value[source]
-            if (cached != null && (!cached.has("error") || !retryErrors)) continue
+            if (cached != null && (!cached.has("error") || !retryErrors)) {
+                if (localPlayback && !cached.has("error")) jukebox.applyLocalPlaybackMetadata(source, cached)
+                continue
+            }
             if (!effectsInfoRequests.add(source)) continue
             if (cached != null) effectsInfo.value = effectsInfo.value - source
             effectPreparation(source, "Lendo informações…")
             viewModelScope.launch {
                 val id = "effects-info-" + UUID.randomUUID()
                 try {
-                    val payload = JSONObject().put("source", source).apply {
+                    val payload = JSONObject().put("source", source).put("metadata_only", localPlayback).apply {
                         effectsCatalogRecords[source]?.let { put("record", it) }
                     }
                     val result = effectsInfoSlots.withPermit {
@@ -536,6 +542,12 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
                         result.put("record", tags)
                     }
                     effectsInfo.value = effectsInfo.value + (source to result)
+                    jukebox.applyLocalPlaybackMetadata(source, result)
+                    result.optJSONArray("lyrics")?.takeIf { it.length() > 0 }?.let { rows ->
+                        storeLyrics(source, (0 until rows.length()).map { index ->
+                            rows.getJSONArray(index).let { it.getDouble(0) to it.getString(1) }
+                        })
+                    }
                     effectPreparation(source, "Pronta para reproduzir")
                     lyricRequests.remove(source)?.cancel()
                     // Metadata may arrive after an initial lookup without usable tags.
@@ -559,17 +571,24 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
                             )
                 } finally {
                     effectsInfoRequests.remove(source)
+                    if (effectsInfo.value.containsKey(source)) jukebox.localPlaybackInfoFinished(source)
                     MobileEngine.cancel(id)
                 }
             }
         }
     }
-    fun appendEffectsFiles(sources: List<String>) {
+    fun openPlaybackFiles(sources: List<String>) {
+        if (sources.isEmpty()) return
+        RemotePlaybackRuntime.disconnect()
+        stopPreview(false)
         jukebox.enqueueAll(
             sources.map { path ->
                 JSONObject().put("_local_source", path).put("title", importedAudioName(path))
-            }
+            },
+            manual = true,
+            playNow = true
         )
+        playbackMode.value = 1
     }
     fun moveEffectsTrack(index: Int, direction: Int) {
         val rows = effectsPlaylist.value
@@ -1752,7 +1771,7 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun useInPlayback(record: JSONObject) {
         val url = record.optString("source_url")
-        if (url.isBlank()) return
+        if (url.isBlank() && record.cleanString("_local_source").isBlank()) return
         RemotePlaybackRuntime.disconnect()
         stopPreview(false)
         jukebox.playRecord(record)
@@ -1780,12 +1799,8 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         useInPlayback(record)
     }
     fun useInEffects(uri: String) {
-        RemotePlaybackRuntime.disconnect()
         importLocal(Uri.parse(uri), "audio") { file ->
-            stopPreview(false)
-            jukebox.prepare(file.absolutePath)
-            playbackMode.value = 1
-            effectsNavigation.value = true
+            useInPlayback(JSONObject().put("_local_source", file.absolutePath).put("title", importedAudioName(file.absolutePath)))
         }
     }
     fun preview(
@@ -1839,9 +1854,9 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun previewYouTube(url: String) {
+    fun previewYouTube(url: String, catalogRecord: JSONObject? = null) {
         stopPreview()
-        previewFromDialog = true
+        previewFromDialog = catalogRecord == null
         previewUrl.value = url
         status.value = "Preparando prévia da versão escolhida…"
         previewRequest.start(
@@ -1851,7 +1866,7 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
                         getApplication(),
                         id,
                         "resolve_preview",
-                        OndaStore.config().put("url", url),
+                        OndaStore.config().put("url", url).put("record", catalogRecord),
                         EventCallback {
                         }
                     )
@@ -1873,10 +1888,12 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
                     viewModelScope.launch {
                         delay(OndaStore.settings.value.optInt("search_preview", 25) * 1000L)
                         player.pause()
+                        previewUrl.value = ""
                     }
                 status.value = "Prévia da versão selecionada"
             },
             onError = { error ->
+                previewUrl.value = ""
                 showNotice("Ouvir prévia", uiExceptionMessage(error, "Não foi possível ouvir a prévia"))
             }
         )
@@ -2065,6 +2082,24 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         }
         jukebox.migrateEffectsSession(PlaybackSessions.load(getApplication(), "effects"))
         playbackMode.value = 1
+        jukebox.localPlaybackInfo = { source -> effectsInfo.value[source] }
+        jukebox.requestLocalPlaybackInfo = { source -> loadEffectsInfo(listOf(source), localPlayback = true) }
+        viewModelScope.launch {
+            jukebox.state.map { it.model?.cleanString("_local_playback").orEmpty() }.distinctUntilChanged().collect { source ->
+                if (source.isNotBlank()) loadEffectsInfo(listOf(source), retryErrors = true, localPlayback = true)
+            }
+        }
+        viewModelScope.launch {
+            combine(jukebox.playbackQueue, jukebox.currentQueueId, jukebox.queueRepeat) { rows, current, repeat ->
+                val index = rows.indexOfFirst { it.optString("_queue_id") == current }
+                if (index < 0) emptyList() else listOf(index - 1, nextPlaybackIndex(rows.size, index, repeat))
+                    .mapNotNull { rows.getOrNull(it)?.takeUnless { row -> row.optString("_queue_id") == current }
+                        ?.cleanString("_local_source")?.takeIf(String::isNotBlank) }
+                    .distinct()
+            }.distinctUntilChanged().collect { sources ->
+                loadEffectsInfo(sources, retryErrors = true, localPlayback = true)
+            }
+        }
         viewModelScope.launch {
             while (isActive) {
                 delay(5000)
@@ -2079,6 +2114,8 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         savePlaybackSession()
         jukebox.stopOtherAudio =
             {}
+        jukebox.localPlaybackInfo = { null }
+        jukebox.requestLocalPlaybackInfo = null
         stopPreview(false)
         EffectsPlaybackRuntime.clear(this)
         cancel()

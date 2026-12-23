@@ -2,7 +2,8 @@
 
 
 def download_recording(
-    record, selected, logger, choose, download, saved, *, automatic=False, confirm=False
+    record, selected, logger, choose, download, saved, *, automatic=False, confirm=False,
+    review_failed_match=False,
 ):
     from matching import NoCompatibleMatch, resolve_youtube
 
@@ -35,7 +36,8 @@ def download_recording(
                 logger.excluded_youtube_ids = excluded
                 logger.warning(str(error))
                 selected = resolve_youtube(
-                    record, logger, choose, automatic=automatic, confirm=confirm
+                    record, logger, choose, automatic=automatic, confirm=confirm,
+                    **({'review_failed_match': True} if review_failed_match else {}),
                 )
                 if selected.get('id') in excluded:
                     raise NoCompatibleMatch(str(error)) from error

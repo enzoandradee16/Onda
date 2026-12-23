@@ -714,6 +714,12 @@ internal class JukeboxController(
                         }
                         updateQueue(id, "Pronta")
                         if (priorityQueueId == id) priorityQueueId = ""
+                        val provisional = state.value
+                        if (autoplayQueueId != id && currentQueueId.value == id && provisional.model?.has("_local_playback") == true) {
+                            val index = playbackQueue.value.indexOfFirst { it.optString("_queue_id") == id }
+                            playbackQueue.value.getOrNull(index)?.put("_restore_seconds", provisional.elapsed)
+                            playQueued(index, autoPlay = provisional.playing && !provisional.paused, continuation = true)
+                        }
                         if (autoplayQueueId ==
                             id
                         ) {
@@ -837,12 +843,44 @@ internal class JukeboxController(
     private data class TrackSwitch(val row: JSONObject, val model: JSONObject, val seconds: Int)
     private val switchRequest = java.util.concurrent.atomic.AtomicReference<TrackSwitch?>(null)
     private val switchModels = java.util.concurrent.ConcurrentHashMap<String, TrackSwitch>()
+    var localPlaybackInfo: (String) -> JSONObject? = { null }
+    var requestLocalPlaybackInfo: ((String) -> Unit)? = null
+    private var localSelection: Pair<String, Boolean>? = null
+
     private fun transitionSeconds() = OndaStore.settings.value.optInt("jukebox_transition_seconds", 2).coerceIn(1, 10)
-    fun playQueued(index: Int) {
+    fun playQueued(index: Int, autoPlay: Boolean = true, continuation: Boolean = false) {
         val row = playbackQueue.value.getOrNull(index) ?: return
+        val queueId = row.optString("_queue_id")
+        if (queueId != currentQueueId.value) {
+            localSelection = null
+            val source = row.cleanString("_local_source")
+            val loader = requestLocalPlaybackInfo
+            if (currentQueueId.value.isNotBlank() && source.isNotBlank() && loader != null &&
+                localPlaybackInfo(source) == null
+            ) {
+                localSelection = queueId to autoPlay
+                loader(source)
+                return
+            }
+        }
         state.update { it.copy(playbackError = "") }
         val model =
-            preparedModels[row.optString("_queue_id")]
+            preparedModels[queueId]?.let { prepared ->
+                val source = row.cleanString("_local_source")
+                if (source.isBlank()) prepared
+                else localPlaybackInfo(source)?.let { withLocalPlaybackMetadata(prepared, it) } ?: prepared
+            }
+                ?: row.cleanString("_local_source").takeIf { autoPlay && it.isNotBlank() && java.io.File(it).isFile }
+                    ?.let { path ->
+                        val id = row.getString("_queue_id")
+                        if (row.cleanString("_analysis") == "Erro") updateQueue(id, "Pendente")
+                        priorityQueueId = id
+                        val duration = row.optDouble("duration_ms", 0.0) / 1000.0
+                        val provisional = JSONObject().put("_stream", JSONObject()).put("_local_playback", path)
+                            .put("source", path).put("title", row.optString("title"))
+                            .put("duration", duration).put("beats", org.json.JSONArray().put(0).put(duration))
+                        localPlaybackInfo(path)?.let { withLocalPlaybackMetadata(provisional, it) } ?: provisional
+                    }
                 ?: run {
                     autoplayQueueId = row.optString("_queue_id")
                     if (row.optString("_analysis") ==
@@ -850,7 +888,14 @@ internal class JukeboxController(
                     ) retryQueued(index, autoplay = true) else reprioritizeQueue()
                     return
                 }
-        if (model.has("_stream") && !canStream()) {
+        if (continuation) {
+            val original = state.value.model
+            for (field in listOf("media_cover", "cover_url")) {
+                val value = original?.cleanString(field).orEmpty()
+                if (value.isNotBlank()) model.put(field, value)
+            }
+        }
+        if (model.has("_stream") && !model.has("_local_playback") && !canStream()) {
             val id = row.optString("_queue_id")
             autoplayQueueId = id
             preparedModels.remove(id)
@@ -868,7 +913,7 @@ internal class JukeboxController(
         }
         autoplayQueueId = ""
         if (outgoingStream != null || outgoingPcm != null || streamFade != null) finishStreamOverlap()
-        if (state.value.playing && !state.value.paused && task?.isActive == true && track != null && audioReady.value &&
+        if (!continuation && autoPlay && state.value.playing && !state.value.paused && task?.isActive == true && track != null && audioReady.value &&
             !model.has("_stream") &&
             state.value.model?.has("_stream") != true
         ) {
@@ -877,7 +922,7 @@ internal class JukeboxController(
             switchRequest.set(request)
             return
         }
-        val overlap = state.value.playing && !state.value.paused && gradual()
+        val overlap = autoPlay && state.value.playing && !state.value.paused && (continuation || gradual())
         val previous = streaming.takeIf { overlap }
         if (previous != null) streaming = null
         if (overlap && model.has("_stream") && track != null && task?.isActive == true) {
@@ -915,9 +960,42 @@ internal class JukeboxController(
                 index = restoredIndex,
                 phase = restoredPhase
             )
-        startQueuePreparation()
-        playPause()
+        if (model.has("_local_playback")) reprioritizeQueue() else startQueuePreparation()
+        if (autoPlay) playPauseInternal(disconnectRemote = !continuation, continuation = continuation)
     }
+    fun applyLocalPlaybackMetadata(source: String, info: JSONObject) {
+        val playback = state.value
+        val model = playback.model?.takeIf { it.optString("_local_playback") == source } ?: return
+        val updated = withLocalPlaybackMetadata(model, info)
+        state.value = playback.copy(model = updated, title = updated.optString("media_title").ifBlank { playback.title })
+    }
+
+    fun localPlaybackInfoFinished(source: String) {
+        val (identity, autoPlay) = localSelection ?: return
+        val rows = playbackQueue.value
+        val index = rows.indexOfFirst { it.optString("_queue_id") == identity }
+        if (index < 0 || rows[index].cleanString("_local_source") == source) {
+            localSelection = null
+            if (index >= 0) playQueued(index, autoPlay)
+        }
+    }
+
+    private fun withLocalPlaybackMetadata(model: JSONObject, info: JSONObject): JSONObject {
+        val record = info.optJSONObject("record") ?: return model
+        val duration = model.optDouble("duration", 0.0).takeIf { it > 0 }
+            ?: info.optDouble("duration", 0.0).coerceAtLeast(0.0)
+        val updated = copyJsonObject(model).put("media_title", record.optString("title").ifBlank {
+            model.optString("media_title").ifBlank { model.optString("title") }
+        })
+            .put("media_artist", record.stringList("artists").ifBlank { model.optString("media_artist") })
+            .put("album", record.optString("album").ifBlank { model.optString("album") })
+            .put("media_cover", info.optString("cover").ifBlank { model.optString("media_cover") })
+        if (model.has("_local_playback")) {
+            updated.put("duration", duration).put("beats", org.json.JSONArray().put(0).put(duration))
+        }
+        return updated
+    }
+
     suspend fun searchQueue(query: String, id: String = "jukebox-queue-" + UUID.randomUUID()): List<JSONObject> {
         return resolveQueueInput(query, id).optJSONArray("tracks")?.objects().orEmpty()
     }
@@ -973,6 +1051,7 @@ internal class JukeboxController(
         sourceChangeId = ""
         val current = state.value
         val original = current.model ?: return
+        if (original.has("_local_playback")) return
         val row = playbackQueue.value.firstOrNull { it.optString("_queue_id") == currentQueueId.value } ?: return
         val remoteSource =
             row.cleanString("source_url").let { it.startsWith("https://") || it.startsWith("http://") } &&
@@ -1007,11 +1086,11 @@ internal class JukeboxController(
                 ensureActive()
                 if (own != revision || currentQueueId.value != queueId || state.value.model !== original) return@launch
                 val latest = state.value
-                val seconds = sessionSeconds(latest.model, latest.index, latest.phase.toDouble())
+                val seconds = if (original.has("_stream")) latest.elapsed else
+                    sessionSeconds(latest.model, latest.index, latest.phase.toDouble())
                 val continuePlaying = latest.playing && !latest.paused
                 sourceChange = null
                 sourceChangeId = ""
-                stop(clearTimer = false)
                 preparedModels[queueId] = model
                 playbackQueue.update { rows ->
                     rows.map {
@@ -1019,30 +1098,12 @@ internal class JukeboxController(
                             queueId
                         ) copyJsonObject(
                             it
-                        ).put("_prepared_cache", preparedQueueReference(model)).put("_analysis", "Pronta") else it
+                        ).put("_prepared_cache", preparedQueueReference(model)).put("_analysis", "Pronta")
+                            .put("_restore_seconds", seconds) else it
                     }
                 }
-                val beats = model.optJSONArray("beats")
-                val index = if (beats ==
-                    null
-                ) 0 else (0 until (beats.length() - 1).coerceAtLeast(0)).lastOrNull {
-                    beats.optDouble(it) <= seconds
-                }
-                    ?: 0
-                val a = beats?.optDouble(index, 0.0) ?: 0.0
-                val b = beats?.optDouble(index + 1, a) ?: a
-                state.value =
-                    JukeboxState(
-                        title = model.optString("media_title").ifBlank {
-                            latest.title
-                        },
-                        model = model,
-                        index = index,
-                        phase = if (b >
-                            a
-                        ) ((seconds - a) / (b - a)).coerceIn(0.0, .999999).toFloat() else 0f
-                    )
-                if (continuePlaying) playPauseInternal(false)
+                val index = playbackQueue.value.indexOfFirst { it.optString("_queue_id") == queueId }
+                playQueued(index, autoPlay = continuePlaying, continuation = true)
                 checkpointPosition()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1061,7 +1122,7 @@ internal class JukeboxController(
         }
     }
 
-    private fun startStreaming(model: JSONObject) {
+    private fun startStreaming(model: JSONObject, continuation: Boolean = false) {
         val before = state.value
         val seconds = sessionSeconds(model, before.index, before.phase.toDouble())
         val previous = outgoingStream ?: streaming.takeIf { before.playing && !before.paused && gradual() }
@@ -1133,14 +1194,14 @@ internal class JukeboxController(
                             val pcm = outgoingPcm
                             streamFade = scope.launch {
                                 try {
-                                    val steps = transitionSeconds() * 20
+                                    val steps = if (continuation) 1 else transitionSeconds() * 20
                                     for (step in 1..steps) {
                                         while (state.value.paused)delay(50)
                                         streamGain = step.toFloat() / steps
                                         applyGain()
                                         old?.volume(volume.value * (1f - streamGain))
                                         pcm?.volume(volume.value * (1f - streamGain))
-                                        delay(50)
+                                        if (!continuation) delay(50)
                                     }
                                 } finally {
                                     old?.close()
@@ -1216,13 +1277,20 @@ internal class JukeboxController(
                             0.0 to 0.0
                         releaseNoisy()
                         audio.abandonAudioFocusRequest(focus)
+                        val local = model.has("_local_playback")
+                        val message = if (local) "Preparando o áudio local…" else
+                            "Não foi possível reproduzir o áudio online. Tente abrir a música novamente."
                         state.update {
                             it.copy(
                                 playing = false,
                                 paused = false,
-                                message = "Não foi possível reproduzir o áudio online. Tente abrir a música novamente.",
-                                playbackError = "Não foi possível reproduzir o áudio online. Tente abrir a música novamente."
+                                message = message,
+                                playbackError = if (local) "" else message
                             )
+                        }
+                        if (local) {
+                            autoplayQueueId = currentQueueId.value
+                            reprioritizeQueue()
                         }
                     }
                 }
@@ -1414,6 +1482,29 @@ internal class JukeboxController(
             }
         }
 
+    private fun canPlayLocalHandoffDirectly(effects: JSONObject): Boolean =
+        !effects.optBoolean("enabled") || effects.optInt("speed", 85) == 100 && effects.optInt("reverb", 25) == 0
+
+    internal suspend fun prepareLocalHandoff(source: String, remoteEffects: JSONObject, snapshot: JSONObject): JSONObject {
+        val duration = snapshot.optDouble("duration", 0.0)
+        if (duration.isFinite() && duration > 0 && canPlayLocalHandoffDirectly(remoteEffects) && hasNativeHandoffDecoder(source)) {
+            return JSONObject().put("_stream", JSONObject()).put("_local_playback", source)
+                .put("source", source).put("duration", duration).put("beats", org.json.JSONArray().put(0).put(duration))
+                .put("media_title", snapshot.optString("title")).put("media_artist", snapshot.optString("artist"))
+                .put("album", snapshot.optString("album"))
+        }
+        val model = handoffPreparation("jukebox_prepare", prepareConfig(source, null).put("stream", false))
+        require(java.io.File(model.optString("cache"), "analysis.json").isFile()) {
+            "Não foi possível preparar a música neste telefone."
+        }
+        if (playbackEffectsActive(remoteEffects)) {
+            val prepared = handoffPreparation("jukebox_effects", JSONObject()
+                .put("cache", model.getString("cache")).put("effects", remoteEffects))
+            check(prepared.optString("error_detail").isBlank()) { prepared.optString("error_detail") }
+        }
+        return model
+    }
+
     internal suspend fun prepareResolvedHandoff(model: JSONObject): JSONObject {
         if (canStream() &&
             model.has("_stream")
@@ -1459,9 +1550,18 @@ internal class JukeboxController(
                 },
                 model = model,
                 index = index,
-                phase = phase
+                phase = phase,
+                elapsed = seconds
             )
         if (playing) playPauseInternal(!deferRemoteDisconnect)
+    }
+
+    internal fun finishLocalHandoff(queueId: String) {
+        if (currentQueueId.value != queueId || state.value.model?.has("_local_playback") != true) return
+        preparedModels.remove(queueId)
+        updateQueue(queueId, "Pendente")
+        priorityQueueId = queueId
+        reprioritizeQueue()
     }
 
     fun prepare(source: String = "", record: JSONObject? = null, url: String = "", autoPlay: Boolean = false) {
@@ -1858,7 +1958,7 @@ internal class JukeboxController(
         }
     }
     fun playPause() = playPauseInternal(true)
-    private fun playPauseInternal(disconnectRemote: Boolean) {
+    private fun playPauseInternal(disconnectRemote: Boolean, continuation: Boolean = false) {
         state.update { it.copy(playbackError = "") }
         if (disconnectRemote && RemotePlaybackRuntime.state.value.connected) RemotePlaybackRuntime.disconnect()
         if (state.value.playing) {
@@ -1887,7 +1987,7 @@ internal class JukeboxController(
             sessionSeconds(model, state.value.index, state.value.phase.toDouble()) >= model.optDouble("duration")
         ) seekSeconds(0.0)
         if (model.has("_stream")) {
-            startStreaming(model)
+            startStreaming(model, continuation)
             return
         }
         if (!java.io.File(model.optString("cache"), "analysis.json").isFile) {
@@ -1941,20 +2041,21 @@ internal class JukeboxController(
                 true
         }
         fadeTask?.cancel()
-        startGain = if (gradual()) 0f else 1f
-        if (gradual()) fadeTask = scope.launch {
+        val fade = !continuation && gradual()
+        startGain = if (fade || keep) 0f else 1f
+        if (fade || keep) fadeTask = scope.launch {
             val old = outgoingStream
             val pcm = outgoingPcm
             try {
                 while (!audioReady.value && state.value.playing)delay(20)
-                val steps = transitionSeconds() * 20
+                val steps = if (fade) transitionSeconds() * 20 else 1
                 repeat(steps) {
                     while (state.value.paused)delay(50)
                     startGain = (it + 1) / steps.toFloat()
                     applyGain()
                     old?.volume(volume.value * (1f - startGain))
                     pcm?.volume(volume.value * (1f - startGain))
-                    delay(50)
+                    if (fade) delay(50)
                 }
             } finally {
                 old?.close()
@@ -2269,6 +2370,7 @@ internal class JukeboxController(
         }
     }
     fun stop(clearTimer: Boolean = true, keepAudioFocus: Boolean = false, keepOverlap: Boolean = false) {
+        if (clearTimer) localSelection = null
         sourceChange?.cancel()
         sourceChange = null
         if (sourceChangeId.isNotBlank()) MobileEngine.cancel(sourceChangeId)

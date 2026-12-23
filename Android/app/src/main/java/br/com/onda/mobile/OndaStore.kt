@@ -643,6 +643,35 @@ object OndaStore {
         }
     }
 
+    @Synchronized fun applyPendingDownloadOutput() {
+        val output = config(includeSecrets = false)
+        val mode = output.optString("mode", "mp3")
+        val db = database.writableDatabase
+        db.beginTransaction()
+        val updated: List<DownloadItem>
+        try {
+            updated = items.value.map { item ->
+                if (item.state != "Pendente" || item.id in DownloadRuntime.ids ||
+                    item.config.optBoolean("_immediate") || item.config.optString("_operation").isNotEmpty()
+                ) return@map item
+                val streaming = isCatalogDownloadUrl(item.config.optString("url"))
+                if (streaming && mode in listOf("photos", "social")) return@map item
+                val format = if (streaming && mode in listOf("video", "mp4")) "mp3" else mode
+                val replacement = JSONObject(item.config.toString()).put("mode", format)
+                for (key in listOf("audio_quality", "height", "fps")) {
+                    replacement.put(key, output.opt(key) ?: JSONObject.NULL)
+                }
+                replacement.put("simple_download_ui", false)
+                db.execSQL("UPDATE queue SET config=? WHERE id=?", arrayOf(replacement.toString(), item.id))
+                item.copy(config = replacement)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        items.value = updated
+    }
+
     @Synchronized fun rename(id: String, title: String) {
         if (title.isBlank() || items.value.firstOrNull { it.id == id }?.title == title) return
         database.writableDatabase.execSQL("UPDATE queue SET title=? WHERE id=?", arrayOf(title, id))

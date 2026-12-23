@@ -2,38 +2,51 @@ package br.com.onda.mobile
 
 import android.content.Intent
 import android.net.Uri
+import android.media.MediaMetadataRetriever
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable
-internal fun FolderLibraryPage(vm: OndaViewModel, onEdit: (Uri) -> Unit) {
+internal fun FolderLibraryPage(vm: OndaViewModel, sharing: LibraryShareController, onEdit: (Uri) -> Unit) {
     val context = LocalContext.current
     val store = remember(context) { context.getSharedPreferences("folder-library", 0) }
     var folders by remember(store) { mutableStateOf(store.getStringSet("folders", emptySet()).orEmpty().toList().sorted()) }
     var rows by remember { mutableStateOf(emptyList<JSONObject>()) }
-    var query by remember { mutableStateOf("") }
+    var query by remember(store) { mutableStateOf(store.getString("query", "").orEmpty()) }
+    var duration by remember(store) { mutableIntStateOf(store.getInt("durationFilter", 0)) }
+    var modified by remember(store) { mutableIntStateOf(store.getInt("modifiedFilter", 0)) }
+    var sort by remember(store) { mutableStateOf(store.getString("sort", "Título").orEmpty()) }
+    var descending by remember(store) { mutableStateOf(store.getBoolean("descending", false)) }
+    var filterDialog by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
-    var receiving by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val connected by RemotePlaybackRuntime.connectedState.collectAsStateWithLifecycle()
+    var devices by remember { mutableStateOf(false) }
+    val nearby = sharing.nearby
+    var recipient by remember { mutableStateOf<PlaybackDevice?>(null) }
+    var showRecipients by remember { mutableStateOf(false) }
+    LaunchedEffect(nearby) {
+        if (recipient !in nearby) recipient = nearby.firstOrNull()
+    }
 
     fun save(updated: List<String>) {
         folders = updated
@@ -58,25 +71,7 @@ internal fun FolderLibraryPage(vm: OndaViewModel, onEdit: (Uri) -> Unit) {
             }
         }
     }
-    val destination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) scope.launch {
-            receiving = true
-            try {
-                val count = RemotePlaybackRuntime.receiveLibrary(context, uri)
-                val saved = runCatching { addFolder(uri) }.isSuccess
-                notice = "${count} faixas recebidas."
-                if (!saved) notice += " Não foi possível adicionar a pasta à biblioteca."
-                revision++
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                notice = uiExceptionMessage(error, "Não foi possível receber os arquivos")
-            } finally {
-                receiving = false
-            }
-        }
-    }
-    LaunchedEffect(folders, revision) {
+    LaunchedEffect(folders, revision, sharing.receivedRevision) {
         loading = true
         rows = emptyList()
         try {
@@ -95,37 +90,133 @@ internal fun FolderLibraryPage(vm: OndaViewModel, onEdit: (Uri) -> Unit) {
             loading = false
         }
     }
-    val shown = remember(rows, query) {
+    val shown = remember(rows, query, duration, modified, sort, descending) {
         val term = query.trim()
-        if (term.isEmpty()) rows else rows.filter { row ->
-            listOf(row.optString("title"), row.stringList("artists"), row.optString("album"), row.optString("filename"))
-                .any { it.contains(term, ignoreCase = true) }
+        val days = listOf(0, 7, 30, 90).getOrElse(modified) { 0 }
+        val cutoff = System.currentTimeMillis() - days * 86_400_000L
+        val filtered = rows.filter { row ->
+            val seconds = row.optDouble("duration", 0.0)
+            val durationMatches = when (duration) {
+                1 -> seconds > 0 && seconds < 180
+                2 -> seconds >= 180 && seconds < 360
+                3 -> seconds >= 360
+                else -> true
+            }
+            durationMatches && (days == 0 || row.optLong("modified_ms") >= cutoff) && (term.isEmpty() ||
+                listOf(row.optString("title"), row.stringList("artists"), row.optString("album"), row.optString("filename"), row.optString("genre"))
+                    .any { it.contains(term, ignoreCase = true) })
         }
+        val comparator = when (sort) {
+            "Artista" -> compareBy<JSONObject> { it.stringList("artists").lowercase() }
+            "Álbum" -> compareBy { it.optString("album").lowercase() }
+            "Duração" -> compareBy { it.optDouble("duration", Double.MAX_VALUE) }
+            "Data de modificação" -> compareBy { it.optLong("modified_ms") }
+            else -> compareBy { it.optString("title").lowercase() }
+        }
+        filtered.sortedWith(if (descending) comparator.reversed() else comparator)
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { picker.launch(null) }) { UiText("Adicionar pasta") }
             OutlinedButton(onClick = { revision++ }, enabled = !loading) { UiText("Atualizar") }
         }
-        OutlinedButton(onClick = { destination.launch(null) }, enabled = connected && !receiving) {
-            UiText(if (receiving) "Recebendo do PC…" else "Receber do PC")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { devices = true }) { UiText("Dispositivos") }
+            Box {
+                OutlinedButton(onClick = { showRecipients = true }, enabled = nearby.isNotEmpty() && !sharing.busy) {
+                    val chosen = recipient
+                    if (chosen != null) Text(chosen.name) else UiText("Escolher dispositivo")
+                }
+                DropdownMenu(expanded = showRecipients, onDismissRequest = { showRecipients = false }) {
+                    nearby.forEach { device ->
+                        DropdownMenuItem(text = { Text(device.name) }, onClick = {
+                            recipient = device
+                            showRecipients = false
+                        })
+                    }
+                }
+            }
         }
+        if (nearby.isEmpty()) UiText("Buscando dispositivos na rede…")
+        if (devices) PlaybackDevicesSheet(openPlaybackOnConnect = false) { devices = false }
         if (notice.isNotBlank()) UiText(notice)
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { UiText("Buscar na biblioteca") }, singleLine = true)
-        if (loading || receiving) LinearProgressIndicator(Modifier.fillMaxWidth())
+        OutlinedTextField(query, {
+            query = it
+            store.edit().putString("query", it).apply()
+        }, Modifier.fillMaxWidth(), label = { UiText("Buscar na biblioteca") }, singleLine = true)
+        val durations = listOf("Qualquer duração", "Menos de 3 min", "De 3 a menos de 6 min", "6 min ou mais")
+        TextButton(onClick = { filterDialog = true }) {
+            val count = listOf(duration, modified).count { it > 0 }
+            UiText(if (count == 0) "Filtros" else translateUi("Filtros") + " · $count")
+        }
+        if (filterDialog) AlertDialog(
+            onDismissRequest = { filterDialog = false },
+            title = { UiText("Filtros") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val dates = listOf("Qualquer data", "Últimos 7 dias", "Últimos 30 dias", "Últimos 90 dias")
+                    Select("Ordenar por", sort, listOf("Título", "Artista", "Álbum", "Duração", "Data de modificação")) {
+                        sort = it
+                        store.edit().putString("sort", it).apply()
+                    }
+                    Select("Ordem", if (descending) "Decrescente" else "Crescente", listOf("Crescente", "Decrescente")) {
+                        descending = it == "Decrescente"
+                        store.edit().putBoolean("descending", descending).apply()
+                    }
+                    Select("Duração", durations.getOrElse(duration) { durations.first() }, durations) {
+                        duration = durations.indexOf(it)
+                        store.edit().putInt("durationFilter", duration).apply()
+                    }
+                    Select("Data de modificação", dates.getOrElse(modified) { dates.first() }, dates) {
+                        modified = dates.indexOf(it)
+                        store.edit().putInt("modifiedFilter", modified).apply()
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { filterDialog = false }) { UiText("Pronto") } }
+        )
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(folders, key = { "folder:$it" }) { folder ->
+                val uri = remember(folder) { Uri.parse(folder) }
+                val fallback = uri.lastPathSegment.orEmpty().substringAfter(':').substringAfterLast('/')
+                val folderName by produceState(fallback.ifBlank { translateUi("Pasta") }, uri) {
+                    val name = withContext(Dispatchers.IO) {
+                        runCatching { androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.name }.getOrNull()
+                    }
+                    if (!name.isNullOrBlank()) value = name
+                }
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text(Uri.parse(folder).lastPathSegment.orEmpty(), Modifier.weight(1f), maxLines = 1)
+                    Text(folderName, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     TextButton(onClick = { save(folders - folder) }) { UiText("Remover pasta") }
                 }
             }
             items(shown, key = { it.optString("path") }) { row ->
                 val uri = Uri.parse(row.getString("path"))
                 Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(10.dp)) {
-                        Text(row.optString("title"), maxLines = 1)
-                        Text(listOf(row.stringList("artists"), row.optString("album")).filter(String::isNotBlank).joinToString(" · "), maxLines = 1)
+                    Column(Modifier.padding(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val artwork by produceState(JSONObject(), uri) {
+                                value = withContext(Dispatchers.IO) {
+                                    val retriever = MediaMetadataRetriever()
+                                    try {
+                                        retriever.setDataSource(context, uri)
+                                        val cover = retriever.embeddedPicture?.takeIf { it.size <= 2 * 1024 * 1024 }
+                                        JSONObject().put("cover", cover?.let { Base64.encodeToString(it, Base64.NO_WRAP) }.orEmpty())
+                                    } catch (_: RuntimeException) {
+                                        JSONObject()
+                                    } finally {
+                                        retriever.release()
+                                    }
+                                }
+                            }
+                            EffectsArtwork(artwork, Modifier.size(40.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(row.optString("title"), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(listOf(row.stringList("artists"), row.optString("album"), row.optString("filename").substringAfterLast('.', "").uppercase())
+                                    .filter(String::isNotBlank).joinToString(" · "), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                         Row {
                             TextButton(onClick = {
                                 vm.importLocal(uri, "audio", dialog = true) { file ->
@@ -136,7 +227,18 @@ internal fun FolderLibraryPage(vm: OndaViewModel, onEdit: (Uri) -> Unit) {
                                     )
                                 }
                             }) { UiText("Reproduzir") }
+                            IconButton(onClick = {
+                                vm.importLocal(uri, "audio", dialog = true) { file ->
+                                    vm.jukebox.enqueueAll(
+                                        listOf(JSONObject(row.toString()).put("_local_source", file.absolutePath)),
+                                        manual = true
+                                    )
+                                }
+                            }) { OndaIcon("queue-add", "Adicionar à fila", Modifier.size(22.dp)) }
                             TextButton(onClick = { onEdit(uri) }) { UiText("Editar") }
+                            TextButton(enabled = recipient != null && !sharing.busy, onClick = {
+                                recipient?.let { sharing.send(it, uri, row.optString("filename")) }
+                            }) { UiText("Enviar ao PC") }
                         }
                     }
                 }

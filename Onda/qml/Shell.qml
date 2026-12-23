@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 Pane {
+    readonly property alias metadataBatchActive: workspaceArea.metadataBatchActive
     component DeferredObject: QtObject {
         required property url source
         property var instance: null
@@ -24,7 +25,6 @@ Pane {
     DeferredObject { id: metadataChanges; source: "MetadataChangesPopup.qml" }
     DeferredObject { id: comparison; source: "ComparisonPopup.qml" }
     DeferredObject { id: coverCrop; source: "CoverCropPopup.qml" }
-    DeferredObject { id: folderLibrary; source: "FolderLibraryPopup.qml" }
     function toggleLyrics() {
         const popup = lyrics.load()
         if (popup?.visible)
@@ -32,7 +32,34 @@ Pane {
         else
             popup?.open()
     }
-    RemoteControlPopup {id:devicesPopup}
+    RemoteControlPopup {
+        id: devicesPopup
+        z: 10
+        playerBottomSpace: sharedPlaybackBar.visible ? sharedPlaybackBar.height
+            : compactPlaybackBar.visible ? compactPlaybackBar.height + 20 : 0
+    }
+    readonly property var incomingShare: workspace.optionValue(workspace.optionsRevision, "folderLibraryIncoming") || ({})
+    readonly property var incomingConnection: workspace.optionValue(workspace.optionsRevision, "remoteConnectionRequest") || ({})
+    component RequestBanner: Card {
+        id: requestBanner
+        property string detail: ""
+        property int seconds: 0
+        signal answered(bool accepted)
+        Layout.fillWidth: true
+        Layout.leftMargin: 24
+        Layout.rightMargin: 24
+        Layout.bottomMargin: 6
+        implicitHeight: requestRow.implicitHeight + 8
+        RowLayout {
+            id: requestRow
+            anchors.fill: parent
+            anchors.margins: 4
+            Label { Layout.fillWidth: true; text: requestBanner.detail; textFormat: Text.PlainText; elide: Text.ElideRight }
+            Label { text: requestBanner.seconds + " s" }
+            ActionButton { text: bridge.translate("Aceitar"); onClicked: requestBanner.answered(true) }
+            ActionButton { text: bridge.translate("Recusar"); onClicked: requestBanner.answered(false) }
+        }
+    }
     EffectsQueueDrawer {parent: Overlay.overlay; effects: false}
     readonly property bool galleryRequested: workspace.currentPage !== "images"
         && (workspace.optionValue(workspace.optionsRevision, "imageGallery") || []).length > 0
@@ -76,7 +103,7 @@ Pane {
             anchors.fill: parent
             readonly property color baseColor: bridge.palette.bg
             readonly property bool dark: .2126 * baseColor.r + .7152 * baseColor.g + .0722 * baseColor.b < .5
-            readonly property string artwork: bridge.currentMetadata.cover_url || bridge.stateValue(bridge.stateRevision, "cover") || ""
+            readonly property string artwork: bridge.stateValue(bridge.stateRevision, "cover") || bridge.currentMetadata.cover_url || ""
             readonly property string requestedSource: {
                 if (workspace.preferences.album_player_background) {
                     const mode = dark ? "album-dark" : "album-light"
@@ -181,11 +208,12 @@ Pane {
             ColumnLayout {
                 Layout.fillWidth: true; Layout.leftMargin: 24; Layout.rightMargin: 24; Layout.topMargin: 24; Layout.bottomMargin: 18; spacing: Math.round(5*bridge.spacing)
                 GridLayout {
-                id: pageHeading; columns: width<700*bridge.fontScale ? 2 : 3
+                id: pageHeading; columns: width<700*bridge.fontScale ? 2 : 4
                 Layout.fillWidth: true; columnSpacing: 6; rowSpacing: 8
                 Text { Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.columnSpan: pageHeading.columns===2 ? 2 : 1; wrapMode: Text.Wrap; text: workspace.title; font.pixelSize: Math.round(28*bridge.fontScale); font.weight: Font.Bold; color: bridge.palette.text }
                 ActionButton { Layout.fillWidth: pageHeading.columns===2; text: bridge.translate("Aparência"); onClicked: appearance.open() }
                 ActionButton { Layout.fillWidth: pageHeading.columns===2; text: bridge.translate("Atalhos"); onClicked: workspace.showShortcuts() }
+                ActionButton { text: bridge.translate("Dispositivos"); onClicked: devicesPopup.open() }
                 }
                 Text { visible: workspace.currentPage === "effects" || workspace.currentPage === "jukebox"; text: bridge.translate("Sua música, do seu jeito."); font.pixelSize: Math.round(15*bridge.fontScale); color: bridge.palette.muted }
 
@@ -209,7 +237,33 @@ Pane {
                     Label { visible: workspace.activityValue(workspace.statusRevision,"tools").total > 0; color: bridge.palette.muted; text: Math.min(100,Math.round(100*(workspace.activityValue(workspace.statusRevision,"tools").done || 0)/Math.max(1,workspace.activityValue(workspace.statusRevision,"tools").total || 0)))+"%" }
                 }
             }
-            WorkspaceView { objectName: "workspaceArea"; visible: workspace.currentPage !== "jukebox"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.leftMargin: 24; Layout.rightMargin: 24; Layout.bottomMargin: 16 }
+            RequestBanner {
+                objectName: "globalTransferRequest"
+                visible: !!app.incomingShare.id
+                detail: (app.incomingShare.sender || "") + " · " + (app.incomingShare.name || "")
+                seconds: app.incomingShare.seconds || 0
+                onAnswered: function(accepted) {
+                    workspace.invoke(accepted ? "folder_library_receive" : "folder_library_decline", {id: app.incomingShare.id})
+                }
+            }
+            RequestBanner {
+                objectName: "globalConnectionRequest"
+                visible: !!app.incomingConnection.id
+                detail: bridge.translate("Pedido de conexão") + " · " + (app.incomingConnection.sender || "")
+                seconds: app.incomingConnection.seconds || 0
+                onAnswered: function(accepted) { remoteControl.answerConnection(app.incomingConnection.id, accepted) }
+            }
+            WorkspaceView { id: workspaceArea; objectName: "workspaceArea"; visible: workspace.currentPage !== "jukebox" && workspace.currentPage !== "folder_library"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.leftMargin: 24; Layout.rightMargin: 24; Layout.bottomMargin: 16 }
+            Loader {
+                active: workspace.currentPage === "folder_library"
+                visible: active
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.leftMargin: 24
+                Layout.rightMargin: 24
+                Layout.bottomMargin: 16
+                sourceComponent: FolderLibraryPopup { onDevicesRequested: devicesPopup.open() }
+            }
             Loader {
                 visible: workspace.currentPage === "jukebox"
                 active: opened
@@ -223,6 +277,7 @@ Pane {
                 sourceComponent: JukeboxView { adjustmentSurface: app.adjustmentSurface }
             }
             Card {
+                id: compactPlaybackBar
                 objectName: "jukeboxMiniPlayer"
                 color: app.playbackSurface
                 visible: workspace.currentPage !== "jukebox" && bridge.stateValue(bridge.stateRevision,"playing")
@@ -466,7 +521,6 @@ Pane {
         }
         function onComparisonRequested(index) { comparison.load()?.openComparison(index) }
         function onCropRequested() { coverCrop.load()?.openCrop() }
-        function onFolderLibraryRequested() { folderLibrary.load()?.open() }
         function onLyricsRequested() { app.toggleLyrics() }
         function onSettingsRequested() { app.openSettings("") }
         function onSettingsCategoryRequested(category) { app.openSettings(category) }

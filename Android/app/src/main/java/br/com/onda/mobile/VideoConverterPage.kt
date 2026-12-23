@@ -26,6 +26,7 @@ import java.util.UUID
 @Composable
 internal fun VideoConverterPage(vm: OndaViewModel) {
     var batch by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var selectedUris by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var source by rememberSaveable { mutableStateOf("") }
     var format by rememberSaveable { mutableStateOf("MP4") }
     var quality by rememberSaveable { mutableStateOf("Equilibrada") }
@@ -37,6 +38,7 @@ internal fun VideoConverterPage(vm: OndaViewModel) {
     var advanced by rememberSaveable { mutableStateOf(false) }
     var trimSilence by rememberSaveable { mutableStateOf(false) }
     var info by rememberSaveable { mutableStateOf("") }
+    var silenceResults by rememberSaveable { mutableStateOf("[]") }
     val audioSource = (if (batch.isNotEmpty()) batch else listOf(source)).any {
         File(it).extension.lowercase() in
             listOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus")
@@ -81,44 +83,23 @@ internal fun VideoConverterPage(vm: OndaViewModel) {
         }.getOrDefault(selected)
     }
     val batchPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) vm.importConversionBatch(uris) { paths ->
-            val previous = if (batch.isNotEmpty()) batch.toList() else listOf(source).filter { it.isNotBlank() }
-            batch = ArrayList((previous + paths).distinct())
-            source = batch.firstOrNull() ?: ""
+        val additions = uris.distinct().filterNot { it.toString() in selectedUris }
+        if (additions.isNotEmpty()) vm.importConversionBatch(additions) { paths ->
+            val previous = batch.ifEmpty { listOf(source).filter(String::isNotBlank) }
+            selectedUris = ArrayList(selectedUris + additions.map(Uri::toString))
+            batch = ArrayList(previous + paths)
+            source = batch.first()
             info = ""
-            if (paths.any {
-                    File(it).extension.lowercase() in listOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus")
-                }
-            ) format =
-                "MP3"
-        }
-    }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            vm.importLocal(uri, "video-converter", dialog = true) { file ->
-                batch.forEach { File(it).delete() }
-                batch = arrayListOf()
-                val previous = source
-                source = file.absolutePath
-                info = ""
-                val isAudio = file.extension.lowercase() in listOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus")
-                format = if (isAudio) "MP3" else "MP4"
-                val imports = File(OndaStore.context.filesDir, "imports").canonicalFile
-                if (previous.isNotBlank()) runCatching {
-                    File(previous).takeIf {
-                        it.canonicalFile.parentFile == imports &&
-                            it.name.startsWith("video-converter-")
-                    }?.delete()
-                }
-                vm.operation(
-                    "video_probe",
-                    JSONObject().put("source", source).put("audio_only", isAudio),
-                    dialog = false
-                ) { result ->
-                    info =
-                        if (isAudio) mediaClock(
-                            result.optDouble("duration").toLong()
-                        ) else "${result.optInt("width")} × ${result.optInt("height")} · ${mediaClock(result.optDouble("duration").toLong())}"
+            silenceResults = "[]"
+            val hasAudio = batch.any {
+                File(it).extension.lowercase() in listOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus")
+            }
+            if (hasAudio && format !in listOf("MP3", "M4A", "AAC")) format = "MP3"
+            if (batch.size == 1) {
+                vm.operation("video_probe", JSONObject().put("source", source).put("audio_only", hasAudio),
+                    dialog = false) { result ->
+                    val duration = mediaClock(result.optDouble("duration").toLong())
+                    info = if (hasAudio) duration else "${result.optInt("width")} × ${result.optInt("height")} · $duration"
                 }
             }
         }
@@ -167,7 +148,7 @@ internal fun VideoConverterPage(vm: OndaViewModel) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     OutlinedButton(
                         onClick = {
-                            picker.launch(arrayOf("audio/*", "video/*"))
+                            batchPicker.launch(arrayOf("audio/*", "video/*"))
                         },
                         enabled = !busy,
                         shape = RoundedCornerShape(
@@ -178,29 +159,25 @@ internal fun VideoConverterPage(vm: OndaViewModel) {
                         UiText("Abrir arquivo")
                     }
                     if (source.isNotBlank()) {
-                        Text(
-                            File(
-                                source
-                            ).name.replaceFirst(
-                                Regex("^(?:video-converter|audio-batch|conversion-batch)-[0-9a-f-]{36}-"),
-                                ""
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (info.isNotBlank()) Text(
-                            info,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (batch.size >
-                            1
-                        ) Text(
-                            "${batch.size} · " + translateUi("Arquivos selecionados"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        batch.forEachIndexed { index, path ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    File(path).name.replaceFirst(Regex("^conversion-batch-[0-9a-f-]{36}-"), ""),
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                IconButton(enabled = !busy, onClick = {
+                                    batch = ArrayList(batch.filterIndexed { i, _ -> i != index })
+                                    selectedUris = ArrayList(selectedUris.filterIndexed { i, _ -> i != index })
+                                    source = batch.firstOrNull().orEmpty()
+                                    info = ""
+                                    silenceResults = "[]"
+                                    File(path).delete()
+                                }) { OndaIcon("close", "Remover", Modifier.size(20.dp)) }
+                            }
+                        }
+                        if (info.isNotBlank()) Text(info, style = MaterialTheme.typography.bodySmall)
                     } else UiText(
                         "Escolha áudios ou vídeos do aparelho para começar.",
                         style = MaterialTheme.typography.bodySmall,
@@ -288,63 +265,82 @@ internal fun VideoConverterPage(vm: OndaViewModel) {
                 }
             }
         }
-        Button(
-            enabled = !busy && source.isNotBlank(),
-            shape = RoundedCornerShape(
-                12.dp
-            ),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("converter-start"),
-            onClick = {
-                val options = OndaStore.config(
-                    includeSecrets = false
-                ).put(
-                    "source",
-                    source
-                ).put(
-                    "video_format",
-                    format
-                ).put(
-                    "video_quality",
-                    quality
-                ).put(
-                    "video_resolution",
-                    resolution
-                ).put(
-                    "video_bitrate",
-                    bitrate
-                ).put(
-                    "audio_bitrate",
-                    audioBitrate
-                ).put(
-                    "video_fps",
-                    fps
-                ).put(
-                    "video_audio",
-                    audio
-                ).put("mode", format.lowercase()).put("duplicate_policy", "keep").put("trim_silence", trimSilence)
-                val base = File(options.getString("folder"), "Conversor")
-                base.mkdirs()
-                val name = File(
-                    source
-                ).name.replaceFirst(Regex("^video-converter-[0-9a-f-]{36}-"), "").substringBeforeLast('.')
-                options.put(
-                    "output",
-                    File(
-                        base,
-                        name.take(100) + " - " + UUID.randomUUID().toString().take(8) + "." + format.lowercase()
-                    ).absolutePath
-                )
-                if (batch.isNotEmpty()) vm.operation(
-                    "convert_batch",
-                    options.put("sources", org.json.JSONArray(batch)).put("output_folder", base.absolutePath),
-                    dialog = false
-                )
-                else vm.operation("video_convert", options, dialog = false)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(enabled = !busy && source.isNotBlank(), modifier = Modifier.weight(1f), onClick = {
+                vm.operation("detect_silence",
+                    OndaStore.config(includeSecrets = false).put("sources", org.json.JSONArray(batch)),
+                    dialog = false) { result ->
+                    silenceResults = result.optJSONArray("rows")?.toString() ?: "[]"
+                }
+            }) { UiText("Detectar silêncio") }
+            Button(
+                enabled = !busy && source.isNotBlank(),
+                shape = RoundedCornerShape(
+                    12.dp
+                ),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("converter-start"),
+                onClick = {
+                    val options = OndaStore.config(
+                        includeSecrets = false
+                    ).put(
+                        "source",
+                        source
+                    ).put(
+                        "video_format",
+                        format
+                    ).put(
+                        "video_quality",
+                        quality
+                    ).put(
+                        "video_resolution",
+                        resolution
+                    ).put(
+                        "video_bitrate",
+                        bitrate
+                    ).put(
+                        "audio_bitrate",
+                        audioBitrate
+                    ).put(
+                        "video_fps",
+                        fps
+                    ).put(
+                        "video_audio",
+                        audio
+                    ).put("mode", format.lowercase()).put("duplicate_policy", "keep").put("trim_silence", trimSilence)
+                    val base = File(options.getString("folder"), "Conversor")
+                    base.mkdirs()
+                    val name = File(
+                        source
+                    ).name.replaceFirst(Regex("^(?:video-converter|conversion-batch)-[0-9a-f-]{36}-"), "").substringBeforeLast('.')
+                    options.put(
+                        "output",
+                        File(
+                            base,
+                            name.take(100) + " - " + UUID.randomUUID().toString().take(8) + "." + format.lowercase()
+                        ).absolutePath
+                    )
+                    if (batch.size > 1) vm.operation(
+                        "convert_batch",
+                        options.put("sources", org.json.JSONArray(batch)).put("output_folder", base.absolutePath),
+                        dialog = false
+                    )
+                    else vm.operation("video_convert", options, dialog = false)
+                }
+            ) {
+                OndaIcon("convert", modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                UiText(if (batch.size > 1) "Converter em lote" else "Converter")
             }
-        ) {
-            OndaIcon("convert", modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
-            UiText("Converter")
+        }
+        org.json.JSONArray(silenceResults).objects().forEach { row ->
+            val name = File(row.optString("source")).name.replaceFirst(Regex("^conversion-batch-[0-9a-f-]{36}-"), "")
+            val details = when {
+                row.has("error") -> translateError(row.optString("error"))
+                row.optBoolean("silent") -> translateUi("Arquivo inteiramente silencioso; recorte automático indisponível.")
+                else -> translateUi("Silêncio inicial") + ": %.2f s · ".format(row.optDouble("leading")) +
+                    translateUi("Silêncio final") + ": %.2f s".format(row.optDouble("trailing"))
+            }
+            Text("$name: $details", style = MaterialTheme.typography.bodySmall)
         }
         if (busy) {
             TextButton(onClick = { vm.cancel() }) { UiText("Cancelar") }

@@ -5,6 +5,8 @@
     "queue_card_size": "Grande",
     "catalog_card_size": "Grande",
     "playlist_card_size": "Grande",
+    "folder_library_card_size": "Médio",
+    "folder_library_filters": {},
     "playback_card_size": "Padrão",
     "queue_view": "Compacto",
     "history_card_size": "Grande",
@@ -58,6 +60,7 @@
     "m4a_quality": "256 kbps",
     "review_metadata": false,
     "auto_match": false,
+    "review_failed_youtube_match": true,
     "background_preview": false,
     "effects_preview_duration": "25 segundos",
     "search_preview_duration": "30 segundos",
@@ -642,6 +645,14 @@
       "choices": [],
       "hint": "Seleciona o resultado mais semelhante no catálogo (título, artista, álbum e capa). A revisão final é uma opção separada.",
       "section": "Catálogo e áudio"
+    },
+    {
+      "category": "Downloads",
+      "key": "review_failed_youtube_match",
+      "label": "Revisar versões quando a escolha automática do YouTube falhar",
+      "kind": "bool",
+      "choices": [],
+      "hint": "Abre a escolha manual quando houver versões plausíveis para revisar."
     },
     {
       "category": "Downloads",

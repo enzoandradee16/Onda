@@ -13,19 +13,25 @@ Popup {
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape
-    onClosed: if (decision.type === "choose_download_format")
-        workspace.replyChoice(decision.identity, {
-            cancel: true
-        })
-    readonly property var decision: workspace.choice
+    onClosed: if (!visible && pendingIdentity)
+        respond({cancel: true})
+    property var decision: ({})
+    property string pendingIdentity: ""
     readonly property var record: decision.record || ({})
     readonly property var formatCodes: ["mp3", "m4a", "flac", "original"]
     property int formatIndex: 0
     readonly property string selectedFormat: formatCodes[formatIndex]
     readonly property var qualities: (decision.qualities || {})[selectedFormat] || []
     property string quality: "320 kbps"
+    function respond(reply) {
+        const identity = pendingIdentity;
+        if (!identity)
+            return;
+        pendingIdentity = "";
+        workspace.replyChoice(identity, reply);
+    }
     function reply(start) {
-        workspace.replyChoice(decision.identity, {
+        respond({
             mode: selectedFormat,
             quality: quality,
             start: start
@@ -33,8 +39,12 @@ Popup {
     }
     background: Card { tintPopup: true }
     function openChoice() {
-        formatIndex = Math.max(0, formatCodes.indexOf(decision.mode));
-        quality = (decision.savedQualities || {})[selectedFormat] || "";
+        const choice = workspace.choice;
+        decision = choice;
+        pendingIdentity = choice.identity;
+        const index = Math.max(0, formatCodes.indexOf(choice.mode));
+        formatIndex = index;
+        quality = (choice.savedQualities || {})[formatCodes[index]] || "";
         open();
     }
     contentItem: OndaScrollView {
@@ -99,7 +109,7 @@ Popup {
                 currentIndex: dialog.formatIndex
                 onActivated: function (index) {
                     dialog.formatIndex = index;
-                    dialog.quality = (dialog.decision.savedQualities || {})[dialog.selectedFormat] || "";
+                    dialog.quality = (dialog.decision.savedQualities || {})[dialog.formatCodes[index]] || "";
                 }
             }
             Label {
@@ -140,7 +150,7 @@ Popup {
                 ActionButton {
                     objectName: "cancelTrackDownload"
                     text: bridge.translate("Voltar")
-                    onClicked: workspace.replyChoice(dialog.decision.identity, {
+                    onClicked: dialog.respond({
                         cancel: true
                     })
                 }

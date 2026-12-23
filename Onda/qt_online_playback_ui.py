@@ -4,7 +4,7 @@ import threading
 import time
 
 from jukebox import RATE, Cancelled
-from online_audio import RecoveringNetworkAudio, ReadAheadAudio, resolve
+from online_audio import NetworkAudio, RecoveringNetworkAudio, ReadAheadAudio, resolve
 from progressive_audio_cache import ProgressiveAudioCache, CacheReadError
 
 
@@ -120,6 +120,7 @@ class OnlinePlayback:
         self.worker_cancel = cancel
         revision = bridge.revision
         descriptor = dict(bridge.model['_stream'])
+        local_path = bridge.model.get('_local_playback')
         config = dict(bridge.config())
         folder = config.get('ffmpeg', '')
         record = (
@@ -158,35 +159,38 @@ class OnlinePlayback:
                     return fresh['_stream']
 
                 def network(seconds):
+                    if local_path:
+                        return NetworkAudio({}, folder, seconds, local_path=local_path)
                     return RecoveringNetworkAudio(
                         dict(descriptor), folder, seconds, refresh
                     )
 
-                try:
-                    identity = (
-                        descriptor.get('source_url')
-                        or record.get('source_url')
-                        or descriptor['url']
-                    )
-                    from stream_warmup import take
+                if not local_path:
+                    try:
+                        identity = (
+                            descriptor.get('source_url')
+                            or record.get('source_url')
+                            or descriptor['url']
+                        )
+                        from stream_warmup import take
 
-                    cache = take(bridge.model) or ProgressiveAudioCache(
-                        identity,
-                        bridge.sourceDuration,
-                        network,
-                        progress=lambda value: bridge.emit(
+                        cache = take(bridge.model) or ProgressiveAudioCache(
+                            identity,
+                            bridge.sourceDuration,
+                            network,
+                            progress=lambda value: bridge.emit(
+                                revision, 'stream_buffer', value
+                            ),
+                            automatic=config.get('automatic_cache_cleanup', True),
+                        )
+                        cache.progress = lambda value: bridge.emit(
                             revision, 'stream_buffer', value
-                        ),
-                        automatic=config.get('automatic_cache_cleanup', True),
-                    )
-                    cache.progress = lambda value: bridge.emit(
-                        revision, 'stream_buffer', value
-                    )
-                    with self.lock:
-                        self.cache = cache
-                    bridge.emit(revision, 'stream_buffer', cache.buffered_seconds)
-                except (OSError, ValueError):
-                    cache = None
+                        )
+                        with self.lock:
+                            self.cache = cache
+                        bridge.emit(revision, 'stream_buffer', cache.buffered_seconds)
+                    except (OSError, ValueError):
+                        cache = None
 
                 def make_reader(seconds, use_cache=True):
                     if cancel.is_set():
@@ -313,6 +317,7 @@ class OnlinePlayback:
                     bridge.emit(
                         revision,
                         'error',
+                        'Não foi possível reproduzir o arquivo local.' if local_path else
                         'Não foi possível reproduzir o áudio online. Tente abrir a música novamente.',
                     )
             finally:

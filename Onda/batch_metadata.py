@@ -51,11 +51,12 @@ def edit_batch(config, emit=lambda *args, **kwargs: None, *, cancelled=lambda: F
         seen.add(path)
         fields = dict(entry.get('changes', {}), **changes)
         cover_url = config.get('cover_url') or entry.get('cover_url') or ''
+        transfer = entry.get('tag_transfer', config.get('tag_transfer'))
         if (
             not fields
             and not config.get('cover_path')
             and not cover_url
-            and not config.get('tag_transfer')
+            and not transfer
             and not config.get('tag_transfer_path')
             and 'batch_artwork' not in entry
         ):
@@ -68,6 +69,7 @@ def edit_batch(config, emit=lambda *args, **kwargs: None, *, cancelled=lambda: F
                 output_name=entry.get('output_name') or path.stem,
                 changes=fields,
                 cover_url=cover_url,
+                tag_transfer=transfer,
                 edit_metadata=True,
                 normalize_volume=False,
                 lyrics_path=config.get('lyrics_path', ''),

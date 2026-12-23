@@ -30,6 +30,8 @@ internal object RemotePlaybackRuntime {
     private val commands = Channel<Pair<Long, JSONObject>>(16)
     private val queueMutex = Mutex()
     private val connectionAttempts = MutableStateFlow(0L)
+    val approvalNotice = MutableStateFlow("")
+    private var approvalJob: Job? = null
     private var poll: Job? = null
     private var endpoint = ""
     private var token = ""
@@ -79,15 +81,68 @@ internal object RemotePlaybackRuntime {
     suspend fun connect(context: Context, address: String, code: String, transferPlayback: Boolean = false) {
         val host = remoteEndpoint(address)
         val attempt = ++connectionAttempts.value
-        val paired = RemoteClient.request(host, "/v1/pair", body = JSONObject().put("code", code))
+        val paired = RemoteClient.request(host, "/v1/pair", body = JSONObject().put("code", code)
+            .put("remember", remoteClientId(context)))
         verifyAttempt(attempt)
         require(paired.optInt("protocol") == 1 && paired.optInt("features") >= 3) {
             "Atualize o ONDA PC para usar a reprodução remota integrada."
         }
+        finishConnection(context, host, paired, transferPlayback, attempt)
+    }
+
+    fun requestConnectionApproval(context: Context, address: String, transferPlayback: Boolean, openPlayback: Boolean) {
+        approvalJob?.cancel()
+        approvalJob = scope.launch {
+            approvalNotice.value = "Aguardando aceitação"
+            try {
+                connectByApproval(context, address, transferPlayback)
+                if (openPlayback) expandedRequested.value = true
+                approvalNotice.value = "Conectado"
+                delay(5000)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                approvalNotice.value = uiExceptionMessage(error, "Não foi possível conectar.")
+                delay(5000)
+            } finally {
+                approvalNotice.value = ""
+            }
+        }
+    }
+
+    private suspend fun connectByApproval(context: Context, address: String, transferPlayback: Boolean) {
+        val host = remoteEndpoint(address)
+        val attempt = ++connectionAttempts.value
+        val requestToken = shareToken()
+        val id = libraryShareRequest(host, requestToken, "connect", remember = remoteClientId(context))
+            .getJSONObject("connection").getString("id")
+        val connection = withTimeoutOrNull(120_000) {
+            while (true) {
+                verifyAttempt(attempt)
+                val result = libraryShareRequest(host, requestToken, "connection").optJSONObject("connection")
+                    ?: error("A conexão expirou.")
+                check(result.optString("id") == id) { "A conexão expirou." }
+                when (result.optString("state")) {
+                    "accepted" -> return@withTimeoutOrNull result
+                    "declined" -> error("Conexão recusada.")
+                }
+                delay(1000)
+            }
+            @Suppress("UNREACHABLE_CODE")
+            null
+        } ?: error("A conexão expirou.")
+        verifyAttempt(attempt)
+        finishConnection(context, host, connection, transferPlayback, attempt)
+    }
+
+    private suspend fun finishConnection(
+        context: Context, host: String, paired: JSONObject, transferPlayback: Boolean, attempt: Long,
+    ) {
         val credential = paired.optString("token")
         require(credential.length in 20..128) { "Resposta inválida do PC." }
         val name = paired.optString("name", "ONDA PC").take(80)
         if (pairedDevices.size >= 8) pairedDevices.remove(pairedDevices.keys.first())
+        // Discovery can identify a row, but cannot authorize a token at a new endpoint.
         pairedDevices[host] = credential to name
         if (transferPlayback) transferToComputer(context, host, credential, attempt)
         val initial = RemoteClient.request(host, "/v1/state", credential)
@@ -95,51 +150,66 @@ internal object RemotePlaybackRuntime {
             "Atualize o ONDA PC para usar o controle remoto."
         }
         verifyAttempt(attempt)
+        saveRemoteTrust(initial.optString("device_id"), paired.optString("remember_key"))
+        verifyAttempt(attempt)
         activate(context, host, credential, name, initial = initial)
     }
 
     /** A device-row selection moves active phone playback; pairing alone remains control-only. */
-    suspend fun selectDevice(context: Context, address: String, transferPlayback: Boolean? = null): Boolean {
+    suspend fun selectDevice(context: Context, address: String, transferPlayback: Boolean? = null, deviceId: String = ""): Boolean {
         val local = JukeboxRuntime.get(context).state.value
         val transfer =
             transferPlayback ?: (!state.value.connected && local.model != null && local.playing && !local.paused)
-        return reconnect(context, address, transferPlayback = transfer)
+        return reconnect(context, address, transferPlayback = transfer, deviceId = deviceId)
     }
 
-    suspend fun reconnect(context: Context, address: String, transferPlayback: Boolean = false): Boolean {
+    suspend fun reconnect(context: Context, address: String, transferPlayback: Boolean = false, deviceId: String = ""): Boolean {
         val host = remoteEndpoint(address)
         val attempt = ++connectionAttempts.value
-        val (credential, name) = pairedDevices[host] ?: return false
-        val initial: JSONObject
-        try {
-            val data = RemoteClient.request(host, "/v1/state", credential)
-            initial = data
-            require(data.optInt("protocol") == 1 && data.optInt("features") >= 3)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: RemoteHttpException) {
-            if (error.status in listOf(401, 410)) {
+        val storedId = context.getSharedPreferences("remote_control", 0).let {
+            if (it.getString("address", "") == host) it.getString("device_id", "").orEmpty() else ""
+        }
+        val identity = deviceId.ifBlank { storedId }.remoteDeviceId()
+        val cached = pairedDevices[host]
+        if (cached != null) {
+            val (credential, name) = cached
+            val initial = try {
+                RemoteClient.request(host, "/v1/state", credential)
+            } catch (error: RemoteHttpException) {
+                if (error.status !in listOf(401, 410)) throw error
                 pairedDevices.remove(host)
-                return false
+                null
             }
-            throw error
+            if (initial != null && (identity.isBlank() || initial.optString("device_id") == identity)) {
+                require(initial.optInt("protocol") == 1 && initial.optInt("features") >= 3)
+                if (transferPlayback) transferToComputer(context, host, credential, attempt)
+                val latest = if (transferPlayback) RemoteClient.request(host, "/v1/state", credential) else initial
+                verifyAttempt(attempt)
+                activate(context, host, credential, name, initial = latest)
+                return true
+            }
         }
-        if (transferPlayback) transferToComputer(context, host, credential, attempt)
-        val latest = if (transferPlayback) RemoteClient.request(host, "/v1/state", credential) else initial
-        require(latest.optInt("protocol") == 1 && latest.optInt("features") >= 3) {
-            "Atualize o ONDA PC para usar o controle remoto."
-        }
+        val remembered = reconnectAuthorizedPc(context, host, identity) ?: return false
         verifyAttempt(attempt)
-        activate(context, host, credential, name, initial = latest)
+        finishConnection(context, host, remembered, transferPlayback, attempt)
         return true
     }
 
-    fun forget(address: String) {
+    fun forget(address: String, deviceId: String = "") {
         connectionAttempts.value++
         pairedDevices.remove(address)
         val preferences = OndaStore.context.getSharedPreferences("remote_control", 0)
-        if (preferences.getString("address", "") == address) preferences.edit().remove("address").remove("name").apply()
-        if (state.value.address == address) disconnect()
+        val savedAddress = preferences.getString("address", "").orEmpty()
+        forgetRemoteTrust(deviceId.ifBlank {
+            if (savedAddress == address) preferences.getString("device_id", "").orEmpty() else ""
+        })
+        if (savedAddress == address ||
+            (deviceId.isNotBlank() && preferences.getString("device_id", "") == deviceId)
+        ) {
+            pairedDevices.remove(savedAddress)
+            preferences.edit().remove("address").remove("name").remove("device_id").apply()
+        }
+        if (state.value.address == address || (deviceId.isNotBlank() && state.value.deviceId == deviceId)) disconnect()
     }
 
     private fun activate(
@@ -154,11 +224,12 @@ internal object RemotePlaybackRuntime {
         generation++
         endpoint = host
         token = credential
-        state.value = RemotePlaybackState(connected = true, title = "ONDA PC", deviceName = name, address = host)
+        val deviceId = initial?.optString("device_id").orEmpty().remoteDeviceId()
+        state.value = RemotePlaybackState(connected = true, title = "ONDA PC", deviceName = name, address = host, deviceId = deviceId)
         context.getSharedPreferences(
             "remote_control",
             0
-        ).edit().putString("address", host).putString("name", name).apply()
+        ).edit().putString("address", host).putString("name", name).putString("device_id", deviceId).apply()
         try {
             ContextCompat.startForegroundService(context, Intent(context, RemotePlaybackService::class.java))
         } catch (
@@ -271,12 +342,8 @@ internal object RemotePlaybackRuntime {
         try {
             withTimeout(120000) {
                 val before = handoffState(host, credential, own)
-                val record = handoffRecord(
-                    local.playbackQueue.value.firstOrNull {
-                        it.optString("_queue_id") == current
-                    }
-                )
-                    ?: error("Por enquanto, transfira apenas músicas pesquisadas no ONDA.")
+                val track = local.playbackQueue.value.firstOrNull { it.optString("_queue_id") == current }
+                val record = handoffRecord(track)
                 suspend fun send(name: String, value: JSONObject) {
                     RemoteClient.request(
                         host,
@@ -285,7 +352,14 @@ internal object RemotePlaybackRuntime {
                         JSONObject().put("command", name).put("value", value.put("id", id))
                     )
                 }
-                send("handoff_prepare", JSONObject().put("record", record))
+                if (record != null) {
+                    send("handoff_prepare", JSONObject().put("record", record))
+                } else {
+                    val source = track?.optString("_local_source").orEmpty()
+                    check(source.isNotBlank()) { "Esta música não pode ser transferida para o computador." }
+                    check(before.optInt("features") >= 6) { "Atualize o ONDA PC para receber músicas locais." }
+                    sendPlaybackFile(java.io.File(source), host, credential, id)
+                }
                 awaitHandoff(host, credential, own, id, "ready")
                 verifyAttempt(attempt)
                 check(local.currentQueueId.value == current) { "A música mudou. Tente novamente." }
@@ -333,11 +407,15 @@ internal object RemotePlaybackRuntime {
         }
         val local = JukeboxRuntime.get(context)
         var startedId = ""
+        var imported: java.io.File? = null
+        var formerEffects: JSONObject? = null
         try {
             withTimeout(120000) {
                 val before = handoffState(host, credential, own)
-                val record = handoffRecord(before.optJSONObject("transfer_record"))
-                    ?: error("Por enquanto, transfira apenas músicas pesquisadas no ONDA.")
+                val reference = before.optJSONObject("transfer_record")
+                val isLocal = reference?.optBoolean("local_file") == true
+                var record = if (isLocal) JSONObject().put("title", reference.optString("title"))
+                    else handoffRecord(reference) ?: error("Por enquanto, transfira apenas músicas pesquisadas no ONDA.")
                 val trackId = before.optString("track_id")
                 check(before.optBoolean("ready")) { "A música ainda não está pronta no computador." }
                 check(local.playbackQueue.value.size < 5000) { "A fila deste telefone está cheia." }
@@ -350,11 +428,20 @@ internal object RemotePlaybackRuntime {
                         404
                     ) JSONObject() else throw error
                 }
+                val remoteEffects = if (isLocal) localHandoffEffects(before.optJSONObject("effects")) else null
                 val stream = resolved.optJSONObject("model")?.takeIf {
                     resolved.optString("track_id") == trackId &&
                         it.has("_stream")
                 }
-                val model = if (prepareOverride != null) prepareOverride(record) else if (stream != null) {
+                val model = if (remoteEffects != null) {
+                    val file = resolved.takeIf { it.optString("track_id") == trackId }
+                        ?.optJSONObject("local_file").let(::parseLocalHandoffFile)
+                        ?: error("Arquivo indisponível no computador.")
+                    val localFile = importLocalHandoff(context, file)
+                    imported = localFile
+                    record = record.put("_local_source", localFile.absolutePath)
+                    local.prepareLocalHandoff(localFile.absolutePath, remoteEffects, before)
+                } else if (prepareOverride != null) prepareOverride(record) else if (stream != null) {
                     try {
                         local.prepareResolvedHandoff(stream)
                     } catch (
@@ -369,6 +456,11 @@ internal object RemotePlaybackRuntime {
                 check(latest.optString("track_id") == trackId && latest.optBoolean("ready")) {
                     "A música mudou no computador. Tente novamente."
                 }
+                if (remoteEffects != null) {
+                    check(localHandoffEffects(latest.optJSONObject("effects")).toString() == remoteEffects.toString()) {
+                        "Os efeitos mudaram no computador. Tente novamente."
+                    }
+                }
                 check(local.playbackQueue.value.size < 5000) { "A fila deste telefone está cheia." }
                 val needsAck = before.optInt("features") >= 5
                 RemoteClient.request(
@@ -381,6 +473,10 @@ internal object RemotePlaybackRuntime {
                     ).put("value", JSONObject().put("id", id).put("track_id", trackId).put("ack_required", needsAck))
                 )
                 val released = awaitHandoff(host, credential, own, id, "released").getJSONObject("handoff")
+                if (remoteEffects != null) {
+                    formerEffects = local.effects.value
+                    local.effects.value = remoteEffects
+                }
                 local.startHandoff(
                     record,
                     model,
@@ -393,10 +489,13 @@ internal object RemotePlaybackRuntime {
                 if (needsAck) completeHandoff(host, credential, own, id)
                 watcher.cancel()
                 disconnect()
+                if (isLocal) local.finishLocalHandoff(startedId)
                 localExpandedRequested.value = true
             }
         } catch (error: Exception) {
             if (startedId.isNotBlank() && local.currentQueueId.value == startedId) local.stopPreservingPosition()
+            formerEffects?.let { local.effects.value = it }
+            if (startedId.isBlank()) imported?.delete()
             cancelHandoff(host, credential, id)
             if (error is TimeoutCancellationException) throw IllegalStateException(
                 "A preparação demorou demais. A música continua no dispositivo de origem.",
@@ -597,19 +696,6 @@ internal object RemotePlaybackRuntime {
         val own = generation
         if (!state.value.online || state.value.queueLoading || state.value.queue.size >= state.value.queueTotal) return
         scope.launch { runCatching { loadQueue(own, reset = false) } }
-    }
-
-    suspend fun receiveLibrary(context: Context, folder: android.net.Uri): Int {
-        require(state.value.connected && state.value.online) { "Conecte ao ONDA PC primeiro." }
-        val host = endpoint
-        val credential = token
-        val own = generation
-        val files = RemoteClient.request(host, "/v1/library", credential)
-            .optJSONArray("files")?.objects().orEmpty()
-        require(files.isNotEmpty()) { "Selecione as faixas e envie pelo ONDA PC." }
-        return receiveFolderLibrary(context, folder, host, credential, files) {
-            check(own == generation) { "A conexão com o PC mudou." }
-        }
     }
 
     private fun readTrack(row: JSONObject): RemoteQueueTrack = RemoteQueueTrack(

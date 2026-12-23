@@ -87,7 +87,7 @@ internal class AndroidStreamPlayback(
                     }
                     return
                 }
-                if (retried) {
+                if (retried || streamModel.has("_local_playback")) {
                     onFailure(error)
                     return
                 }
@@ -116,6 +116,10 @@ internal class AndroidStreamPlayback(
     }
     private fun publish() {
         if (closed) return
+        if (streamModel.has("_local_playback") && player.duration > 0) {
+            duration = player.duration / 1000.0
+            streamModel.put("duration", duration).put("beats", org.json.JSONArray().put(0).put(duration))
+        }
         val position = player.currentPosition.coerceAtLeast(0) / 1000.0
         val start = if (complete) 0.0 else maxOf(origin, position - 10)
         val end = if (complete) duration else player.bufferedPosition.coerceAtLeast(0) / 1000.0
@@ -186,6 +190,15 @@ internal class AndroidStreamPlayback(
         streamModel = model
         origin = seconds
         duration = model.optDouble("duration", duration)
+        if (model.has("_local_playback")) {
+            val file = java.io.File(model.getString("_local_playback"))
+            val media = MediaItem.fromUri(android.net.Uri.fromFile(file))
+            player.setMediaSource(DefaultMediaSourceFactory(context).createMediaSource(media), (seconds * 1000).toLong())
+            player.playWhenReady = playing
+            complete = true
+            player.prepare()
+            return
+        }
         val cached = model.optString("_stream_file")
         if (cached.isNotBlank() && cached != rejectedLocalFile &&
             java.io.File(cached).isFile

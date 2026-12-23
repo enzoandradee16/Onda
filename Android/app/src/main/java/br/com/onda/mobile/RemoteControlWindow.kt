@@ -18,6 +18,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Pairing UI only; closing it does not own or stop the connection. */
@@ -25,6 +26,8 @@ import kotlinx.coroutines.launch
     initialAddress: String? = null,
     forcePairing: Boolean = false,
     transferPlayback: Boolean = false,
+    openPlaybackOnConnect: Boolean = true,
+    onApprovalRequested: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val remote by RemotePlaybackRuntime.presentationState.collectAsStateWithLifecycle()
@@ -36,13 +39,20 @@ import kotlinx.coroutines.launch
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    LaunchedEffect(notice, busy) {
+        if (!busy && notice.isNotBlank()) {
+            delay(5000)
+            notice = ""
+        }
+    }
     fun pairNow() {
         busy = true
+        notice = ""
         scope.launch {
             try {
                 RemotePlaybackRuntime.connect(OndaStore.context, address, code, transferPlayback)
                 code = ""
-                RemotePlaybackRuntime.expandedRequested.value = true
+                if (openPlaybackOnConnect) RemotePlaybackRuntime.expandedRequested.value = true
                 onDismiss()
             } catch (
                 cancelled: CancellationException
@@ -86,13 +96,19 @@ import kotlinx.coroutines.launch
                     }) { UiText("Desconectar") }
                 } else {
                     UiText(
-                        if (transferPlayback) "Na mesma rede Wi-Fi, ative o controle remoto no PC e informe o código. A música continua no telefone enquanto o computador prepara o áudio." else "Conecte na mesma rede Wi-Fi confiável. No PC, abra Reprodução → Controle remoto. O áudio continua no computador."
+                        "Na mesma rede Wi-Fi, abra Dispositivos no PC e peça a conexão ou use o código."
                     )
                     OutlinedTextField(value = address, onValueChange = {
                         address = it
                     }, label = {
                         UiText("Endereço exibido no PC")
                     }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy)
+                    Button(enabled = !busy && address.isNotBlank(), onClick = {
+                        RemotePlaybackRuntime.requestConnectionApproval(OndaStore.context, address, transferPlayback, openPlaybackOnConnect)
+                        (onApprovalRequested ?: onDismiss)()
+                    }) {
+                        UiText("Pedir conexão")
+                    }
                     OutlinedTextField(
                         value = code,
                         onValueChange = {

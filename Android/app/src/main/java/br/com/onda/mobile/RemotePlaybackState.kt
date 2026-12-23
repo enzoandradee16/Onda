@@ -21,6 +21,7 @@ internal data class RemoteJukebox(val variation: Float = 20f, val smooth: Float 
 internal data class RemotePlaybackState(
     val deviceName: String = "ONDA PC",
     val address: String = "",
+    val deviceId: String = "",
     val shuffle: Boolean = false,
     val repeat: String = "Desativada",
     val connected: Boolean = false,
@@ -55,6 +56,10 @@ internal data class RemotePlaybackState(
     val searchMessage: String = "",
     val searchBatch: String = "",
 ) {
+    val albumArtwork: Any? get() = artwork ?: artworkUrl.takeIf(String::isNotBlank)
+
+    fun themeArtwork(localArtwork: Any?): Any? = if (connected) albumArtwork else localArtwork
+
     fun positionAt(now: Long): Double {
         val elapsed = if (online && playing &&
             receivedAt > 0

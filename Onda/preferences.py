@@ -59,6 +59,8 @@ class PreferenceStore:
         "history_card_size",
         "catalog_card_size",
         "playlist_card_size",
+        "folder_library_card_size",
+        "folder_library_filters",
         "playback_card_size",
     )
 
@@ -170,6 +172,17 @@ class PreferenceStore:
         for name in ("catalog_card_size", "playlist_card_size"):
             if data.get(name) in ("Muito pequeno", "Pequeno", "Médio", "Grande"):
                 result[name] = data[name]
+        if data.get("folder_library_card_size") in ("Pequeno", "Médio", "Grande"):
+            result["folder_library_card_size"] = data["folder_library_card_size"]
+        library_filters = data.get("folder_library_filters")
+        if isinstance(library_filters, dict):
+            limits = dict(sort=6, order=1, duration=3, added=3, modified=3)
+            result["folder_library_filters"] = {
+                key: value for key, value in library_filters.items()
+                if key in limits and type(value) is int and 0 <= value <= limits[key]
+            }
+            if isinstance(library_filters.get("search"), str):
+                result["folder_library_filters"]["search"] = library_filters["search"][:1024]
         if data.get("queue_card_size") in (
             "Muito pequeno",
             "Pequeno",
@@ -325,6 +338,8 @@ class PreferenceStore:
             result["review_metadata"] = data["review_metadata"]
         if type(data.get("auto_match")) is bool:
             result["auto_match"] = data["auto_match"]
+        if type(data.get("review_failed_youtube_match")) is bool:
+            result["review_failed_youtube_match"] = data["review_failed_youtube_match"]
         if type(data.get("jukebox_background")) is bool:
             result["jukebox_background"] = data["jukebox_background"]
         if type(data.get("background_preview")) is bool:

@@ -14,10 +14,11 @@ ColumnLayout {
     readonly property string cover: coverPath && !artwork.draft ? workspace.backdropUrl(coverPath) : embeddedCover
     readonly property var busy: workspace.activityValue(workspace.statusRevision, "busy")
     readonly property bool reading: busy.includes("metadata_batch_read")
-    readonly property bool saving: busy.includes("metadata_changes_preview") || busy.includes("audio_edit")
+    readonly property bool saving: busy.some(action => ["metadata_changes_preview", "audio_edit", "metadata_batch_paste_cover", "metadata_batch_remove_cover"].includes(action))
     readonly property bool identifying: busy.some(action => ["audio_name_search", "audio_name_details", "audio_identify"].includes(action))
     readonly property var matches: workspace.optionValue(workspace.optionsRevision, "metadataBatchMatches") || ({})
     readonly property bool pasted: workspace.optionValue(workspace.optionsRevision, "metadataBatchPaste") || false
+    readonly property var pastedPaths: workspace.optionValue(workspace.optionsRevision, "metadataBatchClipboardSources") || []
     readonly property string folder: workspace.optionValue(workspace.optionsRevision, "metadataBatchDirectory") || ""
     readonly property string playingPath: workspace.optionValue(workspace.optionsRevision, "previewKind") === "metadata_batch"
                                           && workspace.optionValue(workspace.optionsRevision, "previewActive")
@@ -46,11 +47,10 @@ ColumnLayout {
     }
     function commonValue(key) {
         const copied = pasted ? workspace.optionValue(workspace.optionsRevision, "metadataBatchClipboardFields") : null;
-        if (copied && copied[key] !== undefined)
-            return fieldText(copied[key]);
         if (!editingRows.length)
             return "";
-        const value = row => fieldText(matches[row.source]?.changes[key] ?? row.record[key]);
+        const value = row => fieldText((pastedPaths.includes(row.source) ? copied?.[key] : undefined)
+                                      ?? matches[row.source]?.changes[key] ?? row.record[key]);
         const first = value(editingRows[0]);
         return editingRows.every(row => value(row) === first) ? first : "";
     }
@@ -104,6 +104,15 @@ ColumnLayout {
     }
     function fileAction(suffix, row) {
         if (row) workspace.invoke("metadata_batch_" + suffix, { source: row.source });
+    }
+    function applyToSelection(action, row, parameters = {}) {
+        if (saving || reading) return;
+        const sources = selectedPaths.length ? selectedPaths : row && !row.error ? [row.source] : [];
+        if (sources.length)
+            workspace.invoke(action, Object.assign({}, parameters, { sources: sources }));
+    }
+    function paste(row, coverOnly = false) {
+        applyToSelection("metadata_batch_paste", row, { coverOnly: coverOnly });
     }
     function playAdjacent(offset) {
         const row = playableRows[playbackIndex + offset];
@@ -164,10 +173,19 @@ ColumnLayout {
         id: coverOptions
         artwork: batch.artwork
         preview: batch.embeddedCover
+        hasSelection: batch.selectedPaths.length > 0
         onCommand: (action, parameters) => {
+            if (action === "paste") {
+                batch.paste(batch.focusedRow, true);
+                return;
+            }
+            if (action === "remove") {
+                batch.applyToSelection("metadata_batch_remove_cover", batch.focusedRow);
+                return;
+            }
             const source = batch.artwork.source;
             if (!source || batch.saving) return;
-            if (["add", "replace", "remove", "cut", "paste", "crop", "description", "type"].includes(action) && batch.focusedRow)
+            if (["add", "replace", "cut", "crop", "description", "type"].includes(action) && batch.focusedRow)
                 batch.selectRow(batch.focusedRow, true);
             workspace.invoke("metadata_batch_cover", Object.assign({}, parameters, { command: action, source: source }));
         }
@@ -238,12 +256,24 @@ ColumnLayout {
             onTriggered: batch.fileAction("copy", fileMenu.row)
         }
         OndaMenuItem {
+            objectName: "metadataBatchPasteTags"
             text: bridge.translate("Colar tags")
-            enabled: workspace.metadataClipboardAvailable && !fileMenu.row?.error
-            onTriggered: {
-                batch.selectRow(fileMenu.row, true);
-                batch.fileAction("paste", fileMenu.row);
-            }
+            enabled: !batch.saving && !batch.reading && workspace.metadataClipboardAvailable
+                     && (batch.selectedPaths.length > 0 || !fileMenu.row?.error)
+            onTriggered: batch.paste(fileMenu.row)
+        }
+        OndaMenuItem {
+            objectName: "metadataBatchPasteCover"
+            text: bridge.translate("Colar capa")
+            enabled: !batch.saving && !batch.reading && workspace.metadataBatchCoverClipboardAvailable
+                     && (batch.selectedPaths.length > 0 || !fileMenu.row?.error)
+            onTriggered: batch.paste(fileMenu.row, true)
+        }
+        OndaMenuItem {
+            objectName: "metadataBatchRemoveCover"
+            text: bridge.translate("Remover capa")
+            enabled: !batch.saving && !batch.reading && (batch.selectedPaths.length > 0 || !fileMenu.row?.error)
+            onTriggered: batch.applyToSelection("metadata_batch_remove_cover", fileMenu.row)
         }
         OndaMenuItem {
             text: bridge.translate("Identificar pelo nome")
@@ -358,9 +388,9 @@ ColumnLayout {
             objectName: "metadataBatchSave"
             primary: true
             idleText: bridge.translate("Salvar alterações")
-            enabled: taskRunning || (!batch.reading && batch.editingRows.length > 0 &&
-                                     (Object.keys(batch.changes).length > 0 || !!batch.coverPath || batch.pasted ||
-                                      batch.editingRows.some(row => !!batch.matches[row.source] || batch.artworkChanges.includes(row.source))))
+            enabled: taskRunning || (!batch.reading && !batch.saving && batch.editingRows.length > 0 &&
+                                     (Object.keys(batch.changes).length > 0 || !!batch.coverPath ||
+                                      batch.editingRows.some(row => batch.pastedPaths.includes(row.source) || !!batch.matches[row.source] || batch.artworkChanges.includes(row.source))))
             operation: "metadata_batch_edit"
             taskNames: ["metadata_changes_preview", "audio_edit"]
             parameters: ({ sources: batch.editingRows.map(row => row.source), changes: batch.changes, overwrite: overwrite.checked })
@@ -673,10 +703,9 @@ ColumnLayout {
                         else if (event.key === Qt.Key_F2) renameDialog.openFile(batch.focusedRow);
                         else if (event.key === Qt.Key_F4) batch.fileAction("play", batch.focusedRow);
                         else if (event.matches(StandardKey.Copy)) batch.fileAction("copy", batch.focusedRow);
-                        else if (event.matches(StandardKey.Paste) && workspace.metadataClipboardAvailable) {
-                            batch.selectRow(batch.focusedRow, true);
-                            batch.fileAction("paste", batch.focusedRow);
-                        } else return;
+                        else if (event.matches(StandardKey.Paste) && (workspace.metadataClipboardAvailable || workspace.metadataBatchCoverClipboardAvailable))
+                            batch.paste(batch.focusedRow);
+                        else return;
                         event.accepted = true;
                     }
                     headerPositioning: ListView.OverlayHeader

@@ -460,7 +460,7 @@ def select_candidate(record, entries, *, prefer_best=False):
     return candidates[0]
 
 
-def find_youtube(record, logger, *, prefer_best=False):
+def find_youtube(record, logger, *, prefer_best=False, review_failed_match=False):
     from yt_dlp import YoutubeDL
 
     if not record.get("title") or not record.get("artists"):
@@ -490,12 +490,13 @@ def find_youtube(record, logger, *, prefer_best=False):
                 downloader,
                 prefer_best=prefer_best,
                 excluded_ids=getattr(logger, "excluded_youtube_ids", ()),
+                review_failed_match=review_failed_match,
             )
         finally:
             logger.youtube_cookiejar = downloader.cookiejar
 
 
-def _find_youtube(record, downloader, *, prefer_best=False, excluded_ids=()):
+def _find_youtube(record, downloader, *, prefer_best=False, excluded_ids=(), review_failed_match=False):
     import time
 
     if not isinstance(excluded_ids, (set, frozenset, tuple, list)):
@@ -614,18 +615,29 @@ def _find_youtube(record, downloader, *, prefer_best=False, excluded_ids=()):
                 return search(record, album=True, limit=16)
             except NoCompatibleMatch:
                 pass
+        if prefer_best and review_failed_match:
+            candidates = [entry for entries in query_cache.values() for entry in entries]
+            try:
+                candidate = select_candidate(record, candidates)
+            except NoCompatibleMatch:
+                pass
+            else:
+                raise AmbiguousMatch([candidate]) from None
         raise original_error
 
 
-def resolve_youtube(record, logger, choose, *, automatic=False, confirm=False):
+def resolve_youtube(record, logger, choose, *, automatic=False, confirm=False, review_failed_match=False):
     try:
         match = (
-            find_youtube(record, logger, prefer_best=True)
+            find_youtube(
+                record, logger, prefer_best=True,
+                **({'review_failed_match': True} if review_failed_match else {}),
+            )
             if automatic
             else find_youtube(record, logger)
         )
     except AmbiguousMatch as exc:
-        if automatic:
+        if automatic and not review_failed_match:
             raise NoCompatibleMatch(
                 'Nenhuma versão suficientemente compatível para seleção automática. Confira a faixa na lista de falhas.'
             ) from None

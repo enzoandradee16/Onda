@@ -4,6 +4,8 @@ import base64
 import io
 from pathlib import Path
 
+CLIPBOARD_MIME = 'application/vnd.onda.cover+json'
+
 
 def load(source):
     from tag_transfer import snapshot

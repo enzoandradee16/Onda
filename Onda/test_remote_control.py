@@ -1,9 +1,16 @@
 """Real loopback protocol tests; no audio or access to personal preferences."""
 
 import http.client
+import hashlib
 import json
+import os
+from pathlib import Path
+import tempfile
+import time
 import unittest
+from urllib.parse import quote
 from remote_control import RemoteServer, local_address
+from remote_trust import RemoteTrust, reconnect_proof
 
 
 class RemoteControlTests(unittest.TestCase):
@@ -13,7 +20,7 @@ class RemoteControlTests(unittest.TestCase):
         self.addCleanup(self.server.close)
         self.token = ''
 
-    def request(self, path, body=None, headers=None):
+    def request(self, path, body=None, headers=None, *, raw=False):
         connection = http.client.HTTPConnection(
             '127.0.0.1', self.server.port, timeout=3
         )
@@ -25,11 +32,12 @@ class RemoteControlTests(unittest.TestCase):
             connection.request(
                 'GET' if body is None else 'POST',
                 path,
-                None if body is None else json.dumps(body),
+                body if body is None or isinstance(body, bytes) else json.dumps(body),
                 actual,
             )
             response = connection.getresponse()
-            return response.status, json.loads(response.read())
+            data = response.read()
+            return response.status, data if raw else json.loads(data)
         finally:
             connection.close()
 
@@ -37,6 +45,179 @@ class RemoteControlTests(unittest.TestCase):
         status, result = self.request('/v1/pair', {'code': self.server.code})
         self.assertEqual(status, 200)
         self.token = result['token']
+
+    def test_local_handoff_returns_file_identity_without_the_pc_path(self):
+        self.pair()
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / 'Faixa.wav'
+            audio = b'local audio fixture'
+            file.write_bytes(audio)
+            self.server.update_transfer(dict(track_id='track', _local_path=str(file)))
+            status, reply = self.request('/v1/transfer')
+            self.assertEqual(status, 200)
+            self.assertEqual(reply, {'track_id': 'track', 'local_file': {
+                'name': file.name, 'size': len(audio), 'id': hashlib.sha256(audio).hexdigest(),
+            }})
+            file.unlink()
+            self.assertEqual(self.request('/v1/transfer')[0], 404)
+
+    def test_local_handoff_upload_queues_only_the_server_owned_file(self):
+        identity = 'a' * 32
+        upload = f'/v1/handoff/upload?id={identity}&name=Faixa.wav'
+        audio = b'local audio fixture'
+        headers = {'Content-Type': 'application/octet-stream'}
+        with tempfile.TemporaryDirectory() as folder:
+            self.server.playback_imports = Path(folder)
+            self.assertEqual(self.request(upload, audio, headers)[0], 401)
+            self.pair()
+            self.server.update({'track_id': 'current'})
+            self.assertEqual(self.request(upload.replace('Faixa.wav', '..%2Fthen.wav'), audio, headers)[0], 400)
+            self.assertEqual(self.request('/v1/command', {
+                'command': 'handoff_local', 'value': {'id': identity, 'path': 'C:/private.wav'},
+            })[0], 400)
+            self.assertEqual(self.request(upload, audio, headers)[0], 201)
+            self.assertEqual(self.request(upload, audio, headers)[0], 409)
+            self.assertEqual(self.server.commands.get_nowait(), ('handoff_local', {
+                'id': identity, 'origin': 'current',
+            }))
+            self.assertIsNone(self.server.take_playback_upload('b' * 32))
+            received = self.server.take_playback_upload(identity)
+            self.assertEqual(received.parent.parent, Path(folder))
+            self.assertEqual(received.name, 'Faixa.wav')
+            self.assertEqual(received.read_bytes(), audio)
+            self.assertIsNone(self.server.take_playback_upload(identity))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows user credential storage')
+    def test_known_device_reconnects_after_server_restart_without_pairing(self):
+        device = 'd' * 32
+        with tempfile.TemporaryDirectory() as folder:
+            filename = Path(folder) / 'trust.dpapi'
+            self.server.trust = RemoteTrust(filename)
+            status, paired = self.request('/v1/pair', {'code': self.server.code, 'remember': device})
+            self.assertEqual(status, 200)
+            key = paired['remember_key']
+            self.assertNotIn(key.encode(), filename.read_bytes())
+            approval_device = 'c' * 32
+            self.token = 'e' * 32
+            self.assertEqual(self.request('/v1/share', {
+                'action': 'connect', 'name': 'Android', 'remember': approval_device,
+            })[0], 200)
+            with self.server.lock:
+                self.server.library_sharing.connection['state'] = 'accepted'
+            approved = self.request('/v1/share', {'action': 'connection'})[1]['connection']
+            self.assertEqual(RemoteTrust(filename).keys[approval_device], approved['remember_key'])
+            self.assertNotEqual(approved['remember_key'], key)
+            self.token = ''
+
+            restarted = RemoteServer('127.0.0.1', device_id=self.server.device_id, trust=RemoteTrust(filename))
+            restarted.start()
+            original = self.server
+            self.server = restarted
+            try:
+                client = 'a' * 32
+                body = {'stage': 'challenge', 'device': device, 'nonce': client}
+                self.assertEqual(self.request('/v1/reconnect', dict(body, device='b' * 32))[0], 401)
+                status, challenge = self.request('/v1/reconnect', body)
+                self.assertEqual(status, 200)
+                nonce = challenge['nonce']
+                self.assertEqual(challenge['proof'], reconnect_proof(key, 'server', restarted.device_id, device, client, nonce))
+                proof = reconnect_proof(key, 'client', restarted.device_id, device, client, nonce)
+                verification = {'stage': 'verify', 'device': device, 'nonce': nonce, 'proof': proof}
+                status, resumed = self.request('/v1/reconnect', verification)
+                self.assertEqual(status, 200)
+                self.assertNotEqual(resumed['token'], paired['token'])
+                self.assertEqual(self.request('/v1/reconnect', verification)[0], 401)
+                self.token = resumed['token']
+                self.assertEqual(self.request('/v1/state')[0], 200)
+            finally:
+                self.server = original
+                restarted.close()
+
+    def test_upload_requires_an_accepted_offer_and_preserves_existing_file(self):
+        endpoint = '/v1/library/upload?name='
+        name = 'Canção 1.wav'
+        payload = b'fake audio for the file transfer'
+        self.token = 'a' * 32
+        self.assertEqual(self.request(endpoint + quote(name), payload)[0], 403)
+        self.assertEqual(self.request('/v1/state')[0], 401)
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            self.server.library_destination = directory
+            for content in (payload, b'second'):
+                status, offer = self.request('/v1/share', {'action': 'offer', 'name': 'Android', 'filename': name})
+                self.assertEqual(status, 200)
+                request_id = offer['upload']['id']
+                address = endpoint + quote(name) + '&offer=' + request_id
+                self.assertEqual(self.request(address, content)[0], 403)
+                with self.server.lock:
+                    self.server.library_sharing.incoming['state'] = 'accepted'
+                self.assertEqual(self.request(endpoint + quote('../outside.wav') + '&offer=' + request_id, content)[0], 403)
+                self.assertEqual(self.request(address, content)[0], 201)
+                self.assertEqual(self.request(address, content)[0], 403)
+            self.assertEqual(self.server.library_receive_status, 'Recebido')
+            self.assertEqual((directory / name).read_bytes(), payload)
+            self.assertEqual((directory / 'Canção 1 (2).wav').read_bytes(), b'second')
+            self.assertFalse(list(directory.glob('*.part')))
+
+    def test_library_send_status_tracks_batch_and_read_failure(self):
+        self.token = 'a' * 32
+        self.assertEqual(self.request('/v1/share', {'action': 'poll', 'name': 'Android'})[0], 200)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'faixa.wav'
+            path.write_bytes(b'audio')
+            stat = path.stat()
+            entry = (path, stat.st_size, stat.st_mtime_ns)
+            with self.server.lock:
+                self.server.library_files = {'first': entry, 'second': entry}
+                self.server.library_offer_id = 'batch'
+                self.server.library_sharing.target = self.token
+                self.server.library_sharing.outgoing_deadline = time.monotonic() + 120
+            endpoint = '/v1/library/file?id='
+            self.assertEqual(self.request('/v1/library')[0], 403)
+            self.assertEqual(self.request(endpoint + 'first')[0], 403)
+            self.assertEqual(self.request('/v1/share', {'action': 'accept', 'id': 'other'})[0], 400)
+            self.assertEqual(self.request('/v1/share', {'action': 'accept', 'id': 'batch'})[0], 200)
+            self.assertEqual(self.request(endpoint + 'first', headers={'Authorization': 'Bearer ' + 'b' * 32})[0], 403)
+            self.assertEqual(self.request(endpoint + 'first', raw=True), (200, b'audio'))
+            self.assertEqual(self.server.library_send_status, 'Enviando')
+            self.assertEqual(self.request(endpoint + 'second', raw=True), (200, b'audio'))
+            self.assertEqual(self.server.library_send_status, 'Enviado')
+            path.unlink()
+            self.assertEqual(self.request(endpoint + 'second')[0], 404)
+            self.assertEqual(self.server.library_send_status, 'Falha no envio')
+
+    def test_expired_and_declined_offers_never_allow_download(self):
+        self.token = 'c' * 32
+        self.assertEqual(self.request('/v1/share', {'action': 'poll'})[0], 200)
+        share = self.server.library_sharing
+        self.server.library_offer_id = 'batch'
+        share.target = self.token
+        share.outgoing_deadline = time.monotonic() - 1
+        self.assertEqual(self.request('/v1/share', {'action': 'accept', 'id': 'batch'})[0], 400)
+        share.outgoing_deadline = time.monotonic() + 120
+        self.assertEqual(self.request('/v1/share', {'action': 'decline', 'id': 'batch'})[0], 200)
+        self.assertEqual(self.request('/v1/library')[0], 403)
+
+    def test_remote_connection_token_is_released_only_to_the_approved_request(self):
+        self.token = 'a' * 32
+        status, response = self.request('/v1/share', {'action': 'connect', 'name': 'Android'})
+        self.assertEqual(status, 200)
+        self.assertEqual(response['connection']['state'], 'waiting')
+        self.assertNotIn('token', response['connection'])
+        self.assertEqual(self.request('/v1/state')[0], 401)
+
+        with self.server.lock:
+            self.server.library_sharing.connection['state'] = 'accepted'
+            self.server.paired = True
+        self.token = 'b' * 32
+        self.assertNotIn('connection', self.request('/v1/share', {'action': 'connection'})[1])
+        self.token = 'a' * 32
+        self.assertNotIn('connection', self.request('/v1/share', {'action': 'poll'})[1])
+        status, response = self.request('/v1/share', {'action': 'connection'})
+        self.assertEqual(status, 200)
+        self.assertEqual(response['connection']['state'], 'accepted')
+        self.token = response['connection']['token']
+        self.assertEqual(self.request('/v1/state')[0], 200)
 
     def test_lyrics_require_pairing_and_publish_a_detached_document(self):
         self.assertEqual(self.request('/v1/lyrics')[0], 401)

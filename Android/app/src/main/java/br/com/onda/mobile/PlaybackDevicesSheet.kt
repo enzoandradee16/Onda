@@ -38,13 +38,19 @@ import kotlinx.coroutines.launch
 /** Device selection controls the destination; it never claims to transfer local-only files. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PlaybackDevicesSheet(onDismiss: () -> Unit) {
+internal fun PlaybackDevicesSheet(openPlaybackOnConnect: Boolean = true, onDismiss: () -> Unit) {
     val remote by RemotePlaybackRuntime.presentationState.collectAsStateWithLifecycle()
     val context = OndaStore.context
     val juke = remember { JukeboxRuntime.get(context) }
     val local by juke.presentationState.collectAsStateWithLifecycle()
     val preferences = remember { context.getSharedPreferences("remote_control", 0) }
-    var saved by remember { mutableStateOf(preferences.getString("address", "").orEmpty()) }
+    var saved by remember {
+        mutableStateOf(PlaybackDevice(
+            preferences.getString("address", "").orEmpty(),
+            preferences.getString("name", "ONDA PC").orEmpty(),
+            preferences.getString("device_id", "").orEmpty().remoteDeviceId(),
+        ))
+    }
     var found by remember { mutableStateOf(emptyList<PlaybackDevice>()) }
     var searching by remember { mutableStateOf(true) }
     var pairing by remember { mutableStateOf<String?>(null) }
@@ -75,20 +81,20 @@ internal fun PlaybackDevicesSheet(onDismiss: () -> Unit) {
             }
         }
     }
-    fun select(address: String, transfer: Boolean? = null) {
+    fun select(device: PlaybackDevice, transfer: Boolean? = null) {
         if (connecting) return
         connecting = true
         scope.launch {
             try {
-                if (RemotePlaybackRuntime.selectDevice(context, address, transferPlayback = transfer)) {
-                    RemotePlaybackRuntime.expandedRequested.value =
-                        true
+                val transferPlayback = if (openPlaybackOnConnect) transfer else false
+                if (RemotePlaybackRuntime.selectDevice(context, device.address, transferPlayback = transferPlayback, deviceId = device.id)) {
+                    if (openPlaybackOnConnect) RemotePlaybackRuntime.expandedRequested.value = true
                     onDismiss()
                 } else {
                     pairingTransfer =
-                        transfer ?: (!remote.connected && local.model != null && local.playing && !local.paused)
+                        transferPlayback ?: (!remote.connected && local.model != null && local.playing && !local.paused)
                     pairing =
-                        address
+                        device.address
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -203,17 +209,14 @@ internal fun PlaybackDevicesSheet(onDismiss: () -> Unit) {
             }
             val devices = (
                 found +
-                    if (saved.isNotBlank()) listOf(
-                        PlaybackDevice(saved, preferences.getString("name", "ONDA PC").orEmpty())
-                    ) else emptyList()
-                ).distinctBy {
-                it.address
-            }.filter {
-                it.address !=
-                    remote.address
+                    if (saved.address.isNotBlank() && found.none { it.matchesSaved(saved) }) {
+                        listOf(saved)
+                    } else emptyList()
+                ).distinctBy(PlaybackDevice::key).filter {
+                it.address != remote.address && (remote.deviceId.isBlank() || it.id != remote.deviceId)
             }
             devices.forEach { device ->
-                var menu by remember(device.address) { mutableStateOf(false) }
+                var menu by remember(device.key) { mutableStateOf(false) }
                 DeviceRow(
                     device.name,
                     if (found.any {
@@ -222,7 +225,7 @@ internal fun PlaybackDevicesSheet(onDismiss: () -> Unit) {
                     ) "Disponível" else "Dispositivo salvo",
                     "computer",
                     !connecting,
-                    onClick = { select(device.address) },
+                    onClick = { select(device) },
                     trailing = {
                         Box {
                             IconButton(onClick = { menu = true }) { OndaIcon("more", "Mais", Modifier.size(24.dp)) }
@@ -234,14 +237,17 @@ internal fun PlaybackDevicesSheet(onDismiss: () -> Unit) {
                                 }, onClick = {
                                     menu =
                                         false
-                                    select(device.address, true)
+                                    select(device, true)
                                 })
                                 DropdownMenuItem(text = { UiText("Esquecer dispositivo") }, onClick = {
                                     menu = false
-                                    RemotePlaybackRuntime.forget(device.address)
-                                    if (saved ==
-                                        device.address
-                                    ) saved = ""
+                                    RemotePlaybackRuntime.forget(device.address, device.id)
+                                    if (device.matchesSaved(saved)) {
+                                        if (saved.address != device.address && saved.id.isBlank()) {
+                                            RemotePlaybackRuntime.forget(saved.address)
+                                        }
+                                        saved = PlaybackDevice("", "")
+                                    }
                                 })
                             }
                         }
@@ -276,7 +282,7 @@ internal fun PlaybackDevicesSheet(onDismiss: () -> Unit) {
                 UiText("Bluetooth deste telefone")
             }
             UiText(
-                "Transfira músicas pesquisadas no ONDA entre o telefone e o computador. Ao desconectar, o áudio permanece no dispositivo atual.",
+                "Transfira a reprodução entre o telefone e o computador. Para continuar um arquivo local no telefone, mantenha uma cópia nas pastas da Biblioteca local.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -286,10 +292,15 @@ internal fun PlaybackDevicesSheet(onDismiss: () -> Unit) {
             null
         ) RemoteControlWindow(
             initialAddress = pairing!!.ifBlank {
-                saved
+                saved.address
             },
             forcePairing = true,
             transferPlayback = pairingTransfer,
+            openPlaybackOnConnect = openPlaybackOnConnect,
+            onApprovalRequested = {
+                pairing = null
+                onDismiss()
+            },
             onDismiss = {
                 pairing =
                     null

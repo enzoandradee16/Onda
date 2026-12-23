@@ -635,12 +635,16 @@ def perform(action, config):
         for field in ('artists', 'album', 'cover_url'):
             if not record.get(field) and supplied.get(field):
                 record[field] = supplied[field]
-        details = perform('probe', config)
-        return {
-            'record': record,
-            'cover': cover_preview(source),
-            'duration': float(details.get('format', {}).get('duration') or 0),
-        }
+        duration = record.get('duration', 0)
+        result = {'record': record, 'cover': cover_preview(source)}
+        if not config.get('metadata_only'):
+            duration = perform('probe', config).get('format', {}).get('duration')
+        else:
+            from synced_lyrics import read_local_lyrics
+
+            result['lyrics'], _ = read_local_lyrics(source)
+        result['duration'] = float(duration or 0)
+        return result
     if action == 'compare_collection_file':
         from collection_coverage import compare_file
 
@@ -827,6 +831,17 @@ def perform(action, config):
         from video_converter import convert_batch
 
         return convert_batch(config, emit, _local.state['cancel'].is_set)
+    if action == 'detect_silence':
+        from silence import detect
+
+        cancelled = _local.state['cancel'].is_set
+        rows = []
+        for source in config['sources']:
+            try:
+                rows.append(detect(source, config.get('ffmpeg', ''), cancelled))
+            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                rows.append({'source': source, 'error': str(error)})
+        return {'rows': rows}
     if action in ('video_probe', 'video_convert'):
         from video_converter import probe_video, convert_video
 
@@ -904,6 +919,16 @@ def perform(action, config):
         from batch_metadata import edit_batch
         from metadata_editing import preview, select
 
+        for entry in config['sources']:
+            if entry.pop('_remove_cover', False):
+                from batch_artwork import load
+
+                artwork = load(entry['source'])
+                if artwork['pictures']:
+                    pictures = artwork['pictures']
+                    index = next((i for i, picture in enumerate(pictures) if picture['type'] == 3), 0)
+                    entry.update(batch_artwork=pictures[:index] + pictures[index + 1:],
+                                 artwork_signature=artwork['signature'])
         report = preview(config, _local.state['cancel'].is_set)
         config = select(config, report, ask('review_metadata_changes', **report))
         if not config['sources']:
@@ -1131,6 +1156,7 @@ def perform(action, config):
                             ask_version,
                             automatic=bool(config.get('auto_match')),
                             confirm=bool(config.get('confirm_version')),
+                            review_failed_match=bool(config.get('review_failed_youtube_match')),
                         )
                 else:
                     match = {
@@ -1274,6 +1300,10 @@ def perform(action, config):
             )
             return {'path': final}
     if action == 'resolve_preview':
+        if config.get('record'):
+            from online_audio import resolve
+
+            return resolve(config, config['record'], _local.state['cancel'].is_set)['_stream']
         import yt_dlp
 
         with yt_dlp.YoutubeDL(

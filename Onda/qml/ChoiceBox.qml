@@ -6,6 +6,15 @@ ComboBox {
     id: control
     property var formatChoice: text => bridge.translate(text)
     displayText: control.formatChoice(currentText)
+    implicitWidth: Math.max(implicitBackgroundWidth,
+                            Math.min(320 * bridge.fontScale, selectedText.width + leftPadding + rightPadding + 4))
+    ToolTip.visible: hovered && !popup.visible && selectedText.width > availableWidth
+    ToolTip.text: displayText
+    TextMetrics {
+        id: selectedText
+        font: control.font
+        text: control.displayText
+    }
     background: Rectangle {
         radius: 14
         color: Qt.alpha(bridge.palette.input, 1 - .36 * (control.Window.window?.controlTintLevel ?? 0))
@@ -42,6 +51,7 @@ ComboBox {
             font: option.font
             color: option.highlighted || option.selected ? bridge.palette.accent_text : bridge.palette.text
             verticalAlignment: Text.AlignVCenter
+            wrapMode: Text.Wrap
         }
         background: Rectangle {
             radius: 9

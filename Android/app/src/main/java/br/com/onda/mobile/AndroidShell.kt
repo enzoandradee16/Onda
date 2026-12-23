@@ -171,9 +171,12 @@ import androidx.compose.ui.graphics.drawscope.rotate
                 ))for (y in listOf(6f, 12f, 18f))drawCircle(tint, 1.5f * u, Offset(x * u, y * v))
             }
 
-            "queue" -> {
+            "queue", "queue-add" -> {
                 for (y in listOf(5f, 12f, 19f)) {
-                    drawCircle(tint, 1f * u, Offset(3 * u, y * v));
+                    if (name == "queue-add" && y == 5f) {
+                        line(1f, y, 5f, y)
+                        line(3f, y - 2f, 3f, y + 2f)
+                    } else drawCircle(tint, 1f * u, Offset(3 * u, y * v))
                     line(7f, y, 21f, y)
                 }
             }
@@ -705,7 +708,7 @@ private val LocalPageSwipeExclusions = staticCompositionLocalOf<MutableMap<Any, 
         }
         item { MoreRow("Sessão do YouTube", "", "play", onYouTube) }
         item { MoreRow("Controlar ONDA no PC", "Mesma rede Wi-Fi", "play", onRemote) }
-        item { MoreRow("Biblioteca de pastas", "Músicas locais e transferências do PC", "play") { onNavigate("Biblioteca de pastas") } }
+        item { MoreRow("Biblioteca de pastas", "Músicas locais e transferências do PC", "folder") { onNavigate("Biblioteca de pastas") } }
         item { MoreRow("Falhas da fila", "", "download", onFailures) }
         item { MoreRow("Licenças e fontes", "", "more", onLicenses) }
         item {

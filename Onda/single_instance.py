@@ -3,6 +3,10 @@
 import ctypes
 from ctypes import wintypes
 import os
+from pathlib import Path
+import tempfile
+import time
+import uuid
 
 INSTANCE_NAME = r"Local\Onda.Desktop.C522DFD9-6BF4-4FE0-9CE4-5D3C5C88E470"
 
@@ -14,7 +18,14 @@ class SingleInstance:
         self.root = self.after_id = None
         if os.name != "nt":
             return
-        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        session = wintypes.DWORD()
+        kernel.ProcessIdToSessionId(os.getpid(), ctypes.byref(session))
+        self.file_requests = (
+            Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()))
+            / "Onda" / "open-with" / str(session.value) / name.rsplit("\\", 1)[-1]
+        )
+        self.kernel = kernel
         self.kernel.CreateMutexW.argtypes = [
             ctypes.c_void_p,
             wintypes.BOOL,
@@ -61,6 +72,28 @@ class SingleInstance:
 
     def activation_requested(self):
         return bool(self.event and self.kernel.WaitForSingleObject(self.event, 0) == 0)
+
+    def notify_file(self, path):
+        self.file_requests.mkdir(parents=True, exist_ok=True)
+        request = self.file_requests / f"{time.time_ns()}-{uuid.uuid4().hex}.audio"
+        temporary = request.with_suffix(".tmp")
+        try:
+            temporary.write_text(str(path), encoding="utf-8")
+            temporary.replace(request)
+        finally:
+            temporary.unlink(missing_ok=True)
+        self.notify()
+
+    def take_files(self):
+        if os.name != "nt":
+            return
+        for request in sorted(self.file_requests.glob("*.audio")):
+            try:
+                path = request.read_text(encoding="utf-8")
+                request.unlink()
+            except (OSError, UnicodeError):
+                continue
+            yield path
 
     def watch(self, root):
         self.root = root

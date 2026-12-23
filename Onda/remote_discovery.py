@@ -10,7 +10,7 @@ import time
 DISCOVERY_PORT = 45847
 
 
-def discovery_reply(data, address, port, name):
+def discovery_reply(data, address, port, name, device_id=''):
     try:
         ip = ipaddress.ip_address(address)
         if ip.version != 4 or not ip.is_private or ip.is_loopback:
@@ -22,16 +22,17 @@ def discovery_reply(data, address, port, name):
         ):
             return None
         return json.dumps(
-            dict(type='onda-device', nonce=nonce, port=port, name=name, protocol=1)
+            dict(type='onda-device', nonce=nonce, port=port, name=name, protocol=1, device_id=device_id)
         ).encode()
     except (ValueError, TypeError, AttributeError):
         return None
 
 
 class DiscoveryResponder:
-    def __init__(self, port, name):
+    def __init__(self, port, name, device_id=''):
         self.port = port
         self.name = name
+        self.device_id = device_id
         self.stopped = threading.Event()
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -55,7 +56,7 @@ class DiscoveryResponder:
                 if len(recent) >= 128:
                     continue
                 recent[peer[0]] = now
-                reply = discovery_reply(data, peer[0], self.port, self.name)
+                reply = discovery_reply(data, peer[0], self.port, self.name, self.device_id)
                 if reply:
                     self.socket.sendto(reply, peer)
             except socket.timeout:

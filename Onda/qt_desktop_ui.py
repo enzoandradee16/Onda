@@ -4,12 +4,15 @@ from pathlib import Path
 import os
 import sys
 
+from audio_library import AUDIO_TYPES
+
 if os.name == 'nt':
     os.environ.setdefault(
         'QT_QUICK_BACKEND', os.environ.get('ONDA_QT_BACKEND', 'software')
     )
 _style_initialized = False
 ROOT = Path(__file__).resolve().parent
+OPEN_WITH_AUDIO_TYPES = AUDIO_TYPES | {'.aac'}
 for packages in (ROOT.parent / '_runtime/qt', ROOT.parent / '.venv/qt-packages'):
     if packages.is_dir():
         sys.path.insert(0, str(packages))
@@ -199,26 +202,90 @@ def packaged_self_test(target):
     return 0 if report['ok'] else 1
 
 
+def register_audio_open_with():
+    root = os.environ.get('ONDA_PACKAGED_ROOT')
+    if os.name != 'nt' or not root:
+        return
+
+    import ctypes
+    import winreg
+
+    executable = Path(root) / 'Onda.exe'
+    key_path = r'Software\Classes\Applications\Onda.exe'
+    command_line = f'"{executable}" "%1"'
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as application:
+            with winreg.CreateKey(application, r'shell\open\command') as command:
+                try:
+                    previous = winreg.QueryValueEx(command, '')[0]
+                except FileNotFoundError:
+                    previous = None
+                winreg.SetValueEx(command, '', 0, winreg.REG_SZ, command_line)
+            winreg.SetValueEx(application, 'FriendlyAppName', 0, winreg.REG_SZ, 'ONDA')
+            with winreg.CreateKey(application, 'SupportedTypes') as supported:
+                for extension in sorted(OPEN_WITH_AUDIO_TYPES):
+                    winreg.SetValueEx(supported, extension, 0, winreg.REG_SZ, '')
+        if previous != command_line:
+            ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
+    except OSError:
+        # A registry restriction should not prevent the portable player from opening.
+        pass
+
+
+def requested_audio(value):
+    path = Path(value)
+    if path.suffix.lower() in OPEN_WITH_AUDIO_TYPES and path.is_file():
+        return path.absolute()
+    return None
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--qt-self-test":
         return packaged_self_test(sys.argv[2])
     from single_instance import SingleInstance
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import QTimer, QUrl
+
+    audio_path = requested_audio(sys.argv[1]) if len(sys.argv) == 2 else None
 
     with SingleInstance() as guard:
         if not guard.primary:
-            guard.notify()
+            if audio_path is None:
+                guard.notify()
+            else:
+                guard.notify_file(audio_path)
             return 0
+        register_audio_open_with()
         while True:
             app, engine, bridge = create_application()
             workspace = engine.workspace
             workspace.prepare_tools = True
-            QTimer.singleShot(0, workspace.restore)
+            audio_requests = []
+
+            def play_file(path):
+                workspace.selectPage('jukebox')
+                bridge.openFile(QUrl.fromLocalFile(str(path)))
+
+            def activate(initial=False):
+                nonlocal audio_path
+                pending = guard.activation_requested()
+                if initial or pending:
+                    workspace.restore()
+                    if audio_path is not None:
+                        audio_requests.append(audio_path)
+                        audio_path = None
+                    for value in guard.take_files():
+                        path = requested_audio(value)
+                        if path is not None:
+                            audio_requests.append(path)
+                if audio_requests and 'prepare_tools' not in workspace.tasks:
+                    for path in audio_requests:
+                        play_file(path)
+                    audio_requests.clear()
+
+            QTimer.singleShot(0, lambda: activate(initial=True))
             activation = QTimer()
             activation.setInterval(150)
-            activation.timeout.connect(
-                lambda: workspace.restore() if guard.activation_requested() else None
-            )
+            activation.timeout.connect(activate)
             activation.start()
             try:
                 code = app.exec()

@@ -6,10 +6,16 @@ Popup {
     id: popup
     objectName: "remoteControlPopup"
     parent: Overlay.overlay
-    width: Math.min(420, parent.width - 24)
-    height: Math.max(200, parent.height - playerBottomSpace - 24)
-    x: parent.width - width - 12 + slideOffset
-    y: 12
+    readonly property real edgeMargin: Math.max(8, Math.min(16, parent.width * .015))
+    readonly property real usableHeight: Math.max(0, parent.height - 2 * edgeMargin)
+    readonly property real reservedHeight: Math.min(playerBottomSpace, Math.max(0, usableHeight - 250))
+    width: Math.min(420 * bridge.fontScale, parent.width * .42, parent.width - 2 * edgeMargin)
+    height: Math.min(usableHeight - reservedHeight, topPadding + bottomPadding
+                     + titleRow.implicitHeight + computerCard.implicitHeight + body.implicitHeight
+                     + panelLayout.spacing * (disconnectButton.visible ? 3 : 2)
+                     + (disconnectButton.visible ? disconnectButton.implicitHeight : 0))
+    x: parent.width - width - edgeMargin + slideOffset
+    y: edgeMargin
     property real slideOffset: 0
     readonly property color panelColor: bridge.palette.flat_black ? "#101010" : bridge.palette.surface
     readonly property color deviceCardColor: bridge.palette.flat_black ? "#202020" : bridge.palette.input
@@ -18,7 +24,7 @@ Popup {
     dim: false
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    property real playerBottomSpace: workspace.currentPage === "jukebox" ? 118 : bridge.stateValue(bridge.stateRevision, "playing") ? 96 : 0
+    property real playerBottomSpace: 0
     property double closedAt: 0
     onAboutToHide: closedAt = Date.now()
     property bool pairingExpanded: false
@@ -70,8 +76,10 @@ Popup {
         }
     }
     contentItem: ColumnLayout {
+        id: panelLayout
         spacing: 18
         RowLayout {
+            id: titleRow
             Layout.fillWidth: true
             Label {
                 Layout.fillWidth: true
@@ -88,6 +96,7 @@ Popup {
             }
         }
         Rectangle {
+            id: computerCard
             Layout.fillWidth: true
             implicitHeight: computerBody.implicitHeight + 28
             radius: 10
@@ -138,8 +147,10 @@ Popup {
             id: scroll
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumHeight: 0
             clip: true
             contentWidth: availableWidth
+            contentHeight: body.implicitHeight
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
             ColumnLayout {
@@ -313,6 +324,7 @@ Popup {
             }
         }
         ActionButton {
+            id: disconnectButton
             objectName: "disableRemoteButton"
             visible: remoteControl.state.enabled
             Layout.fillWidth: true

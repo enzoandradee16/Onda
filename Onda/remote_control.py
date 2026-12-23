@@ -6,11 +6,14 @@ import ipaddress
 import json
 import math
 import queue
+import re
 import secrets
 import socket
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 NETWORKS = tuple(
@@ -64,7 +67,9 @@ def lan_addresses():
 
 
 class RemoteServer:
-    def __init__(self, host='0.0.0.0', port=0):
+    features = 6
+
+    def __init__(self, host='0.0.0.0', port=0, *, device_id='', trust=None, playback_imports=None):
         self.code = f'{secrets.randbelow(1000000):06d}'
         self.token = secrets.token_urlsafe(32)
         self.commands = queue.Queue(maxsize=32)
@@ -75,10 +80,23 @@ class RemoteServer:
         self.last_seen = 0.0
         self.revoked = False
         self.name = socket.gethostname()[:80] or 'ONDA PC'
+        self.device_id = device_id or secrets.token_hex(16)
+        self.trust = trust
         self.discovery = None
         self.discoverable = host == '0.0.0.0'
         self.transfer_source = {}
+        self.playback_imports = playback_imports
+        self.playback_upload_slot = threading.Lock()
+        self.pending_playback_file = None
         self.library_files = {}
+        self.library_destination = None
+        self.library_sent = set()
+        self.library_send_status = ''
+        self.library_receive_status = ''
+        self.library_offer_id = ''
+        from folder_library import LibrarySharing
+
+        self.library_sharing = LibrarySharing()
         self.queue_rows = []
         self.queue_revision = 0
         self.lyrics = {}
@@ -136,22 +154,109 @@ class RemoteServer:
                     owner.last_seen = time.monotonic()
                 return True
 
-            def do_GET(self):
-                if not self.authorized():
+            def library_token(self):
+                return self.headers.get('Authorization', '').removeprefix('Bearer ')
+
+            def share_control(self):
+                if not self.allowed():
                     return
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if not 0 < length <= 2048:
+                        raise ValueError('Pedido inválido.')
+                    value = json.loads(self.rfile.read(length))
+                    if not isinstance(value, dict):
+                        raise ValueError('Pedido inválido.')
+                    token = self.library_token()
+                    operation = value.get('action')
+                    if operation not in ('poll', 'offer', 'accept', 'decline', 'complete', 'connect', 'connection'):
+                        raise ValueError('Pedido inválido.')
+                    with owner.lock:
+                        share = owner.library_sharing
+                        share.poll(token, self.client_address[0], str(value.get('name', '')))
+                        if operation == 'offer':
+                            share.offer(token, str(value.get('filename', '')))
+                        if operation == 'connect':
+                            share.request_connection(token)
+                            share.connection['remember'] = value.get('remember')
+                        if operation in ('accept', 'decline', 'complete'):
+                            if not share.outgoing(token) or value.get('id') != owner.library_offer_id:
+                                raise ValueError('Transferência indisponível.')
+                            if operation == 'accept':
+                                share.outgoing_accepted = True
+                                share.outgoing_deadline = time.monotonic() + 600
+                            elif operation == 'complete':
+                                if not share.outgoing_accepted:
+                                    raise ValueError('Aceite a transferência primeiro.')
+                                share.target = ''
+                                owner.library_files = {}
+                                owner.library_send_status = 'Enviado'
+                            else:
+                                share.target = ''
+                                owner.library_files = {}
+                                owner.library_send_status = 'Envio recusado'
+                        incoming = share.upload()
+                        result = {'features': 1}
+                        if incoming and incoming['token'] == token:
+                            result['upload'] = {'id': incoming['id'], 'state': incoming['state']}
+                        if share.outgoing(token) and owner.library_files:
+                            result['download'] = {'id': owner.library_offer_id, 'count': len(owner.library_files),
+                                                  'names': [path.name for path, _, _ in owner.library_files.values()],
+                                                  'seconds': max(1, math.ceil(share.outgoing_deadline - time.monotonic()))}
+                        if operation in ('connect', 'connection'):
+                            connection = share.remote_request()
+                            if connection and connection['token'] == token:
+                                result['connection'] = {'id': connection['id'], 'state': connection['state']}
+                                if connection['state'] in ('accepted', 'completed'):
+                                    result['connection']['state'] = 'accepted'
+                                    result['connection']['token'] = owner.token
+                                    result['connection']['name'] = owner.name
+                                    result['connection']['device_id'] = owner.device_id
+                                    if owner.trust and 'remember_key' not in connection:
+                                        try:
+                                            connection['remember_key'] = owner.trust.remember(connection.get('remember'))
+                                        except (ValueError, OSError):
+                                            connection['remember_key'] = ''
+                                    if connection.get('remember_key'):
+                                        result['connection']['remember_key'] = connection['remember_key']
+                                    connection['state'] = 'completed'
+                    self.reply(200, result)
+                except PermissionError as error:
+                    self.reply(403, {'error': str(error)})
+                except (OSError, ValueError) as error:
+                    self.reply(400, {'error': str(error)})
+
+            def do_GET(self):
                 url = urlsplit(self.path)
                 query = parse_qs(url.query)
+                if url.path in ('/v1/library', '/v1/library/file'):
+                    if not self.allowed():
+                        return
+                    token = self.library_token()
+                    with owner.lock:
+                        share = owner.library_sharing
+                        approved = share.present(token, self.client_address[0]) and share.outgoing(token) and share.outgoing_accepted
+                        approved_batch = owner.library_files
+                    if not approved:
+                        self.reply(403, {'error': 'Aceite a transferência primeiro.'})
+                        return
+                elif not self.authorized():
+                    return
                 if url.path == '/v1/library':
                     with owner.lock:
                         files = [
                             dict(id=key, name=path.name, size=size)
-                            for key, (path, size, _) in owner.library_files.items()
+                            for key, (path, size, _) in approved_batch.items()
                         ]
                     self.reply(200, {'files': files})
                     return
                 if url.path == '/v1/library/file':
+                    file_id = query.get('id', [''])[0]
                     with owner.lock:
-                        entry = owner.library_files.get(query.get('id', [''])[0])
+                        batch = approved_batch
+                        entry = batch.get(file_id)
+                        if entry is not None:
+                            owner.library_send_status = 'Enviando'
                     if entry is None:
                         self.reply(404, {'error': 'Arquivo indisponível.'})
                         return
@@ -161,11 +266,17 @@ class RemoteServer:
                     try:
                         stream = path.open('rb')
                     except OSError:
+                        with owner.lock:
+                            if owner.library_files is batch:
+                                owner.library_send_status = 'Falha no envio'
                         self.reply(404, {'error': 'Arquivo indisponível.'})
                         return
                     with stream:
                         info = os.fstat(stream.fileno())
                         if path.is_symlink() or (info.st_size, info.st_mtime_ns) != (size, modified):
+                            with owner.lock:
+                                if owner.library_files is batch:
+                                    owner.library_send_status = 'Falha no envio'
                             self.reply(409, {'error': 'Arquivo alterado no PC.'})
                             return
                         self.send_response(200)
@@ -187,6 +298,14 @@ class RemoteServer:
                             except OSError:
                                 break
                             remaining -= len(chunk)
+                        with owner.lock:
+                            if owner.library_files is batch:
+                                if remaining:
+                                    owner.library_send_status = 'Falha no envio'
+                                else:
+                                    owner.library_sent.add(file_id)
+                                    if owner.library_sent == batch.keys():
+                                        owner.library_send_status = 'Enviado'
                     return
                 if url.path == '/v1/lyrics':
                     with owner.lock:
@@ -196,6 +315,17 @@ class RemoteServer:
                 if url.path == '/v1/transfer':
                     with owner.lock:
                         source = copy.deepcopy(owner.transfer_source)
+                    local_path = source.pop('_local_path', '')
+                    if local_path:
+                        from folder_library import prepare_transfer
+
+                        try:
+                            files = prepare_transfer([local_path], threading.Event(), maximum=None)
+                            checksum, (path, size, _) = next(iter(files.items()))
+                            source['local_file'] = dict(name=path.name, size=size, id=checksum)
+                        except (ValueError, OSError, StopIteration):
+                            self.reply(404, {'error': 'Arquivo indisponível no computador.'})
+                            return
                     self.reply(200, source)
                     return
                 if url.path == '/v1/queue':
@@ -238,10 +368,115 @@ class RemoteServer:
                     return
                 with owner.lock:
                     state = copy.deepcopy(owner.snapshot)
+                    state['device_id'] = owner.device_id
                 self.reply(200, state)
 
+            def upload_playback(self, query):
+                if not self.authorized():
+                    return
+                from folder_library import copy_audio_upload, valid_audio_upload
+
+                identity = query.get('id', [''])[0]
+                name = query.get('name', [''])[0]
+                try:
+                    size = int(self.headers.get('Content-Length', '0'))
+                    if (
+                        not re.fullmatch(r'[a-f0-9]{32}', identity)
+                        or not valid_audio_upload(name, size)
+                        or self.headers.get_content_type() != 'application/octet-stream'
+                        or self.headers.get('Transfer-Encoding')
+                    ):
+                        raise ValueError('Arquivo inválido para transferência.')
+                except ValueError:
+                    self.reply(400, {'error': 'Arquivo inválido para transferência.'})
+                    return
+                if owner.playback_imports is None:
+                    self.reply(404, {'error': 'Recebimento indisponível.'})
+                    return
+                if not owner.playback_upload_slot.acquire(blocking=False):
+                    self.reply(409, {'error': 'Outra transferência está em andamento. Tente novamente.'})
+                    return
+                path = None
+                try:
+                    with owner.lock:
+                        handoff = owner.snapshot.get('handoff', {})
+                        busy = owner.pending_playback_file or handoff.get('status') in (
+                            'preparing', 'ready', 'starting',
+                        )
+                        origin = owner.snapshot.get('track_id', '')
+                    if busy:
+                        self.reply(409, {'error': 'Outra transferência está em andamento. Tente novamente.'})
+                        return
+                    owner.playback_imports.mkdir(parents=True, exist_ok=True)
+                    directory = Path(tempfile.mkdtemp(dir=owner.playback_imports))
+                    path = directory / name
+                    self.connection.settimeout(10)
+                    deadline = time.monotonic() + 110
+                    with path.open('xb') as output:
+                        copy_audio_upload(
+                            self.rfile, output, size,
+                            lambda: not owner.revoked and time.monotonic() < deadline,
+                        )
+                    with owner.lock:
+                        if owner.revoked:
+                            raise ValueError('Recebimento interrompido no PC.')
+                        owner.commands.put_nowait(('handoff_local', {'id': identity, 'origin': origin}))
+                        owner.pending_playback_file = (identity, path)
+                        path = None
+                    self.reply(201, {'ok': True})
+                except (OSError, ValueError, queue.Full):
+                    self.reply(400, {'error': 'Não foi possível receber a música no PC.'})
+                finally:
+                    owner.playback_upload_slot.release()
+                    if path is not None:
+                        discard_playback_file(path)
+
             def do_POST(self):
-                if self.path == '/v1/pair':
+                url = urlsplit(self.path)
+                if url.path == '/v1/share':
+                    self.share_control()
+                    return
+                if url.path == '/v1/handoff/upload':
+                    self.upload_playback(parse_qs(url.query))
+                    return
+                if url.path == '/v1/library/upload':
+                    if self.allowed():
+                        from folder_library import receive_upload
+                        name = parse_qs(url.query).get('name', [''])[0]
+                        with owner.lock:
+                            share = owner.library_sharing
+                            request = share.upload()
+                            token = self.library_token()
+                            approved = (
+                                request and request['state'] == 'accepted'
+                                and request['token'] == token and request['name'] == name
+                                and parse_qs(url.query).get('offer', [''])[0] == request['id']
+                                and share.present(token, self.client_address[0])
+                            )
+                            destination = owner.library_destination
+                            if approved and destination:
+                                request['state'] = 'receiving'
+                                owner.library_receive_status = 'Recebendo'
+                        if not approved or not destination:
+                            self.reply(403, {'error': 'Aceite a transferência primeiro.'})
+                            return
+                        try:
+                            receive_upload(owner, self.rfile, self.connection,
+                                           name, int(self.headers.get('Content-Length', '0')))
+                        except (OSError, ValueError) as error:
+                            with owner.lock:
+                                request['state'] = 'failed'
+                                if owner.library_destination == destination:
+                                    owner.library_receive_status = 'Falha no recebimento'
+                            self.reply(400, {'error': str(error)})
+                        else:
+                            with owner.lock:
+                                request['state'] = 'received'
+                                if owner.library_destination == destination:
+                                    owner.library_receive_status = 'Recebido'
+                            self.reply(201, {'ok': True})
+                    return
+                if self.path in ('/v1/pair', '/v1/reconnect'):
                     if not self.allowed():
                         return
                 elif not self.authorized():
@@ -258,6 +493,23 @@ class RemoteServer:
                         raise ValueError()
                 except (ValueError, OSError):
                     self.reply(400, {'error': 'Pedido inválido.'})
+                    return
+                if self.path == '/v1/reconnect':
+                    response = None
+                    with owner.lock:
+                        if owner.trust:
+                            if value.get('stage') == 'challenge':
+                                response = owner.trust.challenge(
+                                    owner.device_id, value.get('device'), value.get('nonce'), self.client_address[0],
+                                )
+                            elif value.get('stage') == 'verify' and owner.trust.verify(
+                                owner.device_id, value.get('device'), value.get('nonce'),
+                                value.get('proof'), self.client_address[0],
+                            ):
+                                owner.paired = True
+                                owner.last_seen = time.monotonic()
+                                response = {'token': owner.token, 'name': owner.name, 'device_id': owner.device_id}
+                    self.reply(200 if response else 401, response or {'error': 'Conecte novamente com o código exibido no PC.'})
                     return
                 if self.path == '/v1/pair':
                     with owner.lock:
@@ -280,13 +532,21 @@ class RemoteServer:
                             return
                         owner.paired = True
                         owner.last_seen = now
+                        remembered = ''
+                        if owner.trust:
+                            try:
+                                remembered = owner.trust.remember(value.get('remember'))
+                            except (ValueError, OSError):
+                                pass
                     self.reply(
                         200,
                         {
                             'token': owner.token,
                             'name': owner.name,
+                            'device_id': owner.device_id,
+                            **({'remember_key': remembered} if remembered else {}),
                             'protocol': 1,
-                            'features': 5,
+                            'features': owner.features,
                         },
                     )
                     return
@@ -418,7 +678,7 @@ class RemoteServer:
             from remote_discovery import DiscoveryResponder
 
             try:
-                self.discovery = DiscoveryResponder(self.port, self.name)
+                self.discovery = DiscoveryResponder(self.port, self.name, self.device_id)
             except OSError:
                 pass  # Manual pairing remains available if discovery is blocked.
 
@@ -444,10 +704,21 @@ class RemoteServer:
             self.artwork_id = identity
             self.artwork = data
 
+    def take_playback_upload(self, identity):
+        with self.lock:
+            pending = self.pending_playback_file
+            if pending and pending[0] == identity:
+                self.pending_playback_file = None
+                return pending[1]
+        return None
+
     def revoke(self):
         with self.lock:
             self.revoked = True
             self.paired = False
+            pending, self.pending_playback_file = self.pending_playback_file, None
+        if pending:
+            discard_playback_file(pending[1])
 
     def close(self):
         self.revoke()
@@ -457,6 +728,21 @@ class RemoteServer:
         self.http.shutdown()
         self.http.server_close()
         self.thread.join(timeout=2)
+
+
+def discard_playback_file(path, retries=12):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as error:
+        if retries and getattr(error, 'winerror', None) in (5, 32, 33):
+            retry = threading.Timer(0.25, discard_playback_file, args=(path, retries - 1))
+            retry.daemon = True
+            retry.start()
+        return
+    try:
+        path.parent.rmdir()
+    except OSError:
+        pass
 
 
 def valid_adjustments(value, fields):

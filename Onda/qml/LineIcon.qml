@@ -46,6 +46,10 @@ Canvas {
         } else if (g === "mini") {
             c.strokeRect(3, 4, 18, 16);
             c.strokeRect(11, 11, 8, 7);
+        } else if (g === "folder_library") {
+            path([3, 19, 3, 5, 9, 5, 12, 8, 21, 8, 21, 19], true);
+            path([13, 15, 13, 10.5, 16, 11.5]);
+            circle(11.5, 15.5, 1.5);
         } else if (g === "music") {
             line(9, 17, 9, 5);
             line(9, 5, 19, 3);
@@ -130,10 +134,15 @@ Canvas {
             line(5, 20, 13, 20);
             c.strokeRect(15, 10, 7, 11);
             line(18, 18, 19, 18);
-        } else if (g === "queue") {
+        } else if (g === "queue" || g === "queue-add") {
             for (var y = 6; y <= 18; y += 6) {
                 line(8, y, 21, y);
-                line(3, y, 4, y);
+                if (g === "queue-add" && y === 6) {
+                    line(2, y, 6, y);
+                    line(4, y - 2, 4, y + 2);
+                } else {
+                    line(3, y, 4, y);
+                }
             }
         } else if (g === "more") {
             circle(5, 12, 1);

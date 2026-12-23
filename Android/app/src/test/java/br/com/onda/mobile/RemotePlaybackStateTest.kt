@@ -1,9 +1,22 @@
 package br.com.onda.mobile
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class RemotePlaybackStateTest {
+    @Test fun themeUsesTheComputersArtworkEvenWhenPlaybackIsPaused() {
+        val cover = "https://example.test/cover.png"
+        val remote = RemotePlaybackState(connected = true, playing = false, artworkUrl = cover)
+        val local = byteArrayOf(1)
+        val remoteCover = byteArrayOf(2)
+        assertEquals(cover, remote.themeArtwork(local))
+        assertSame(remoteCover, remote.copy(artwork = remoteCover).themeArtwork(local))
+        assertNull(remote.copy(artworkUrl = "").themeArtwork(local))
+        assertSame(local, remote.copy(connected = false).themeArtwork(local))
+    }
+
     @Test fun estimatesProgressUsingPcSpeedAndClampsToDuration() {
         val state =
             RemotePlaybackState(

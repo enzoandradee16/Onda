@@ -101,6 +101,71 @@ class NativeDesktopTests(unittest.TestCase):
         self.ws.window.showNormal.assert_called_once()
         self.ws.window.requestActivate.assert_called_once()
 
+    def test_file_drop_uses_the_current_page_and_metadata_tab(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtTest import QSignalSpy
+
+        audio = self.tone().resolve()
+        image = (self.root / 'cover.png').resolve()
+        playlist = (self.root / 'playlist.m3u').resolve()
+        image.touch()
+        playlist.touch()
+        urls = [QUrl.fromLocalFile(str(path)) for path in (audio, image, playlist)]
+        for page, batch, kind, path in (
+            ('converter', False, 'converter', audio),
+            ('metadata', False, 'metadata', audio),
+            ('metadata', True, 'metadata_batch', audio),
+            ('jukebox', False, 'effects', audio),
+            ('images', False, 'image', image),
+            ('playlists', False, 'playlist_import', playlist),
+            ('catalog', False, None, None),
+        ):
+            with self.subTest(page=page, batch=batch):
+                self.ws.selectPage(page)
+                warnings = QSignalSpy(self.ws.message)
+                with patch.object(self.ws, 'accept_files') as accept:
+                    handled = self.ws.receiveDrop({'urls': urls, 'metadataBatch': batch})
+                    self.assertEqual(handled, kind is not None)
+                    self.assertEqual(self.ws.currentPage, page)
+                    if kind == 'converter':
+                        accept.assert_called_once_with(kind, [str(path)], append=True)
+                    elif kind:
+                        accept.assert_called_once_with(kind, [str(path)])
+                    else:
+                        accept.assert_not_called()
+                self.assertEqual(warnings.count(), 1)
+                message = warnings.at(0)[1]
+                self.assertIn(path.suffix if path else 'não aceita', message)
+                self.assertEqual(
+                    message.splitlines()[2:],
+                    [f'• {item.name}' for item in (audio, image, playlist) if item != path],
+                )
+        self.ws.selectPage('folder_library')
+        warnings = QSignalSpy(self.ws.message)
+        self.assertFalse(self.ws.receiveDrop({'urls': urls}))
+        self.assertEqual(warnings.count(), 1)
+        self.assertIn('Pastas', warnings.at(0)[1])
+        self.assertIn(f'• {image.name}', warnings.at(0)[1])
+
+    def test_converter_drop_appends_unique_files_and_preserves_format(self):
+        from PySide6.QtCore import QUrl
+
+        one = str(self.tone('one.wav').resolve())
+        two = str(self.tone('two.wav').resolve())
+        self.ws.selectPage('converter')
+        self.ws.accept_files('converter', [one])
+        self.ws.setOption('converterFormat', 'AAC')
+        self.assertTrue(self.ws.receiveDrop({
+            'urls': [QUrl.fromLocalFile(path) for path in (one, two, two)],
+        }))
+        self.assertEqual(self.ws.options['converterSources'], [one, two])
+        self.assertEqual(self.ws.options['converterFormat'], 'AAC')
+        three = str(self.tone('three.wav').resolve())
+        with patch('PySide6.QtWidgets.QFileDialog.getOpenFileNames', return_value=([two, three], '')):
+            self.ws.pick('converter')
+        self.assertEqual(self.ws.options['converterSources'], [one, two, three])
+        self.assertEqual(self.ws.options['converterFormat'], 'AAC')
+
     def test_tools_progress_ignores_stale_events_and_preserves_byte_counts(self):
         self.ws.generations['prepare_tools'] = 2
         self.ws.on_event(
@@ -1175,6 +1240,67 @@ class NativeDesktopTests(unittest.TestCase):
         self.task_done('audio_edit')
         self.task_done('metadata_batch_read')
         self.assertEqual(read_audio(str(target))['album'], 'Source album')
+
+    def test_metadata_batch_pastes_tags_or_cover_only_to_selected_files(self):
+        from audio_library import read_audio, write_audio
+        from batch_artwork import load
+        from PySide6.QtGui import QImage
+
+        self.addCleanup(self.app.clipboard().clear)
+        origin, first, second, unselected = [
+            str(self.tone(name).resolve())
+            for name in ('origin.wav', 'first.wav', 'second.wav', 'unselected.wav')
+        ]
+        targets = [first, second]
+        self.ws.load_metadata_batch([origin, *targets, unselected])
+        self.task_done('metadata_batch_read')
+
+        def save(sources, field):
+            self.ws.edit_metadata_batch(dict(sources=sources, overwrite=True))
+            self.task_done('metadata_changes_preview')
+            choice = self.ws.choice
+            selection = {
+                str(index): [field]
+                for index, entry in enumerate(choice['entries'])
+                if entry['source'] in targets
+            }
+            self.assertEqual(len(selection), len(targets))
+            self.assertTrue(all(not entry['fields'] for entry in choice['entries']
+                                if entry['source'] not in targets))
+            self.ws.replyChoice(choice['identity'], {'selected': selection})
+            self.task_done('audio_edit')
+            self.task_done('metadata_batch_read')
+
+        write_audio(origin, {'album': 'Copied album'})
+        self.ws.invoke('metadata_batch_copy', {'source': origin})
+        self.task_done('audio_tags_copy')
+        self.ws.invoke('metadata_batch_paste', {'sources': targets})
+        save([*targets, unselected], 'album')
+        self.assertTrue(all(read_audio(source)['album'] == 'Copied album' for source in targets))
+        self.assertFalse(read_audio(unselected).get('album'))
+
+        self.ws.invoke('metadata_batch_clear_paste', {})
+        image = QImage(24, 24, QImage.Format.Format_RGB32)
+        image.fill(0xffaa2200)
+        self.app.clipboard().setImage(image)
+        self.ws.invoke('metadata_batch_paste', {'sources': targets})
+        self.task_done('metadata_batch_paste_cover')
+        self.assertEqual(set(self.ws.options['metadataBatchArtworkChanges']), set(targets))
+        self.assertTrue(all(not load(source)['pictures'] for source in targets))
+        save([*targets, unselected], '__cover__')
+        self.assertTrue(all(load(source)['pictures'] for source in targets))
+        self.assertFalse(load(unselected)['pictures'])
+
+        cover = self.root / 'unselected.png'
+        self.assertTrue(image.save(str(cover)))
+        write_audio(unselected, {}, cover_path=str(cover))
+        self.ws.invoke('metadata_batch_remove_cover', {'sources': [*targets, origin]})
+        self.task_done('metadata_batch_remove_cover')
+        self.assertEqual(set(self.ws.options['metadataBatchArtworkChanges']), set(targets))
+        self.assertTrue(all(load(source)['pictures'] for source in targets))
+        save([*targets, origin, unselected], '__cover__')
+        self.assertTrue(all(not load(source)['pictures'] for source in targets))
+        self.assertTrue(load(unselected)['pictures'])
 
     def test_metadata_batch_identifies_and_stages_results_per_file(self):
         one = self.tone('Artist - One.wav').resolve()
@@ -2526,6 +2652,163 @@ class NativeDesktopTests(unittest.TestCase):
                 start.assert_called_once_with({self.ws.jobs[-1]['id']})
             self.assertEqual(self.ws.jobs[-1]['mode'], mode)
 
+    def test_catalog_download_now_starts_an_existing_queued_track(self):
+        self.ws.settings['detect_duplicates'] = True
+        record = {
+            'title': 'Song',
+            'artists': ['Artist'],
+            'source_url': 'https://www.deezer.com/track/1',
+        }
+        self.ws.searched({'tracks': [record]})
+        reply = {'mode': 'mp3', 'quality': '128 kbps'}
+        self.ws.invoke('catalog_download', {'index': 0})
+        self.ws.replyChoice(self.ws.choice['identity'], dict(reply, start=False))
+        job = self.ws.jobs[0]
+        self.ws.invoke('catalog_download', {'index': 0})
+        with patch.object(self.ws, 'start_queue') as start:
+            self.ws.replyChoice(self.ws.choice['identity'], dict(reply, start=True))
+            start.assert_called_once_with({job['id']})
+        self.assertEqual(self.ws.jobs, [job])
+
+    def test_search_card_clicks_preview_catalog_audio_and_open_downloads(self):
+        from PySide6.QtCore import QObject, QPoint, QPointF, Qt
+        from PySide6.QtTest import QTest
+        from qt_desktop_ui import create_application, close_application
+
+        app, engine, bridge = create_application(complete=False)
+        ws = engine.workspace
+        window = engine.rootObjects()[0]
+        try:
+            window.resize(1000, 740)
+            window.requestActivate()
+            ws.setSetting('catalog_card_size', 'Grande')
+            url = 'https://open.spotify.com/track/' + 'A' * 22
+            ws.searched({'tracks': [dict(title='Song', artists=['Artist'], source_url=url)]})
+            self.settle()
+            view = window.findChild(QObject, 'libraryScrollList')
+            card = next(item for item in view.property('contentItem').childItems()
+                        if item.objectName() == 'libraryTrackCard')
+
+            def button(name):
+                return next(item for item in card.findChildren(QObject, name) if item.isVisible())
+
+            def click(item):
+                point = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
+                QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                                 QPoint(round(point.x()), round(point.y())))
+                self.settle()
+
+            stream = dict(url='https://example.com/audio', headers={'User-Agent': 'Preview test'})
+            with (
+                patch('online_audio.resolve', return_value={'_stream': stream}) as resolve,
+                patch.object(ws.player, 'play') as play,
+            ):
+                click(button('catalogPreviewButton'))
+                self.wait_for(lambda: play.called)
+                self.assertEqual(resolve.call_args.args[1]['source_url'], url)
+                self.assertEqual(play.call_args.args[0], stream['url'])
+                self.assertEqual(play.call_args.kwargs['http_headers'], stream['headers'])
+
+            click(button('catalogDownloadButton'))
+            popup = window.findChild(QObject, 'downloadFormatPopup')
+            self.assertTrue(popup.property('visible'))
+            with patch.object(ws, 'start_queue') as start:
+                click(popup.findChild(QObject, 'confirmTrackDownload'))
+                start.assert_called_once_with({ws.jobs[0]['id']})
+            self.assertEqual(ws.currentPage, 'queue')
+            self.assertEqual(ws.queueModel.count, 1)
+        finally:
+            close_application(engine, bridge)
+
+    def test_download_sections_separate_completed_and_preserve_search(self):
+        from PySide6.QtCore import QObject, QMetaObject
+        from qt_desktop_ui import create_application, close_application
+
+        app, engine, bridge = create_application(complete=False)
+        ws = engine.workspace
+        window = engine.rootObjects()[0]
+        try:
+            pending, finished, failed = ws.enqueue(
+                ['https://example.com/' + name + '.mp3'
+                 for name in ('demo-pending', 'demo-finished', 'other-failed')]
+            )
+            finished['state'] = 'Concluído'
+            failed['state'] = 'Falhou'
+            ws.selectPage('queue')
+            ws.setOption('queueQuery', 'demo')
+            ws.setOption('queueState', 'Na fila')
+            ws.toggle_row('queue', 0, True)
+            self.settle()
+            current = window.findChild(QObject, 'currentDownloadsTab')
+            completed = window.findChild(QObject, 'completedDownloadsTab')
+            self.assertTrue(current.property('primary'))
+            self.assertEqual([row['id'] for row in ws.queueModel.rows], [pending['id']])
+
+            QMetaObject.invokeMethod(completed, 'clicked')
+            self.assertTrue(completed.property('primary'))
+            self.assertEqual(ws.options['queueState'], 'Todos')
+            self.assertEqual(ws.options['queueQuery'], 'demo')
+            self.assertFalse(pending['checked'])
+            self.assertEqual([row['id'] for row in ws.queueModel.rows], [finished['id']])
+
+            QMetaObject.invokeMethod(current, 'clicked')
+            ws.setOption('queueQuery', '')
+            self.assertEqual(
+                [row['id'] for row in ws.queueModel.rows], [pending['id'], failed['id']]
+            )
+            ws.toggle_row('queue', 0, True)
+            pending['state'] = 'Concluído'
+            ws.refresh_queue()
+            self.assertFalse(pending['checked'])
+            self.assertEqual([row['id'] for row in ws.queueModel.rows], [failed['id']])
+        finally:
+            close_application(engine, bridge)
+
+    def test_downloads_show_and_use_format_and_quality_with_simple_controls(self):
+        from PySide6.QtCore import QObject, QMetaObject, Q_ARG
+        from qt_desktop_ui import create_application, close_application
+
+        app, engine, bridge = create_application(complete=False)
+        ws = engine.workspace
+        window = engine.rootObjects()[0]
+        try:
+            ws.setSetting('simple_download_ui', True)
+            ws.selectPage('queue')
+            self.settle()
+            output = window.findChild(QObject, 'downloadQueueOutput')
+            self.assertTrue(output.property('visible'))
+            for key, count, index in (('mode', 8, 4), ('m4a_quality', 4, 2)):
+                field = output.findChild(QObject, 'settingField_' + key)
+                self.assertTrue(field.property('visible'))
+                box = next(
+                    child for child in field.findChildren(QObject)
+                    if child.property('count') == count
+                )
+                QMetaObject.invokeMethod(box, 'activated', Q_ARG(int, index))
+                self.settle()
+            pending, completed = ws.enqueue(
+                ['https://www.deezer.com/track/21', 'https://www.deezer.com/track/22'],
+                overrides={'mode': 'mp3', 'audio_quality': '320 kbps', 'simple_download_ui': False,
+                           'catalog_record': {'title': 'Queued song'}},
+            )
+            completed['state'] = 'Concluído'
+            with patch.object(ws, 'start_queue') as start:
+                QMetaObject.invokeMethod(
+                    output.findChild(QObject, 'startPendingDownloadsButton'), 'clicked'
+                )
+                start.assert_called_once_with()
+            self.assertEqual((pending['mode'], pending['audio_quality']), ('m4a', '128 kbps'))
+            self.assertEqual((completed['mode'], completed['audio_quality']), ('mp3', '320 kbps'))
+            self.assertEqual(ws.library.load_queue()[0]['audio_quality'], '128 kbps')
+            ws.selectPage('downloads')
+            self.settle()
+            ws.setOption('links', 'https://example.com/audio')
+            QMetaObject.invokeMethod(window.findChild(QObject, 'addLinksButton'), 'clicked')
+            job = ws.jobs[-1]
+            self.assertEqual((job['mode'], job['audio_quality']), ('m4a', '128 kbps'))
+        finally:
+            close_application(engine, bridge)
+
     def test_download_format_qml_selection_queue_and_cancel(self):
         from qt_desktop_ui import create_application, close_application
         from PySide6.QtCore import QObject, QMetaObject, Q_ARG, qInstallMessageHandler
@@ -2583,6 +2866,23 @@ class NativeDesktopTests(unittest.TestCase):
             self.settle()
             self.assertEqual(len(ws.jobs), 1)
             self.assertFalse(popup.property('visible'))
+            for track in (2, 3):
+                ws.searched({'tracks': [dict(
+                    title=f'Song {track}', artists=['Artist'],
+                    source_url=f'https://www.deezer.com/track/{track}',
+                )]})
+                ws.invoke('catalog_download', {'index': 0})
+                self.settle()
+                self.assertTrue(popup.property('visible'))
+                self.assertEqual(qualitybox.property('currentText'), '192 kbps')
+                with patch.object(ws, 'start_queue') as start:
+                    QMetaObject.invokeMethod(
+                        popup.findChild(QObject, 'confirmTrackDownload'), 'clicked'
+                    )
+                    self.assertEqual(len(ws.jobs), track)
+                    start.assert_called_once_with({ws.jobs[-1]['id']})
+                self.assertEqual(ws.jobs[-1]['audio_quality'], '192 kbps')
+                self.assertTrue(ws.jobs[-1]['url'].endswith(f'/{track}'))
         finally:
             close_application(engine, bridge)
             qInstallMessageHandler(old)

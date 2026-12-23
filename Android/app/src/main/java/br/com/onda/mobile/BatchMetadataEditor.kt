@@ -67,6 +67,7 @@ import java.io.File
     var transferCover by rememberSaveable { mutableStateOf("") }
     var recognized by remember { mutableStateOf(JSONObject()) }
     var cover by rememberSaveable { mutableStateOf("") }
+    var removeCovers by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var overwrite by rememberSaveable { mutableStateOf(false) }
     var preparing by remember { mutableStateOf(false) }
     var summary by rememberSaveable { mutableStateOf("") }
@@ -74,6 +75,7 @@ import java.io.File
     val locked = busy || preparing || folderScan != null
     fun replaceSources(files: List<String>, displayNames: Map<String, String> = emptyMap()) {
         sources = ArrayList(files.distinct())
+        removeCovers = arrayListOf()
         excluded = arrayListOf()
         names = displayNames
         filter = ""
@@ -278,7 +280,7 @@ import java.io.File
                     targets.filter {
                         selected.isNotEmpty() || hasBatchActions(JSONObject(actions)) || cover.isNotBlank() ||
                             transferPath.isNotBlank() ||
-                            recognized.has(it)
+                            recognized.has(it) || it in removeCovers
                     }.map { value ->
                         val item = localAudioItem(Uri.parse(value))
                         val file = OndaStore.importDocument(Uri.parse(value), "batch-audio")
@@ -290,6 +292,7 @@ import java.io.File
                             "original_uri",
                             value
                         ).put("output_name", item.title.substringBeforeLast('.', item.title)).apply {
+                            if (value in removeCovers) put("_remove_cover", true)
                             recognized.optJSONObject(value)?.let { match ->
                                 put("changes", match.getJSONObject("changes"))
                                 put("cover_url", match.optString("cover_url"))
@@ -394,6 +397,13 @@ import java.io.File
                 OutlinedButton(onClick = {
                     pickCover()
                 }, enabled = !locked) { UiText("Aplicar uma capa aos arquivos") }
+                TextButton(onClick = {
+                    removeCovers = if (targets.all(removeCovers::contains)) arrayListOf()
+                        else ArrayList(targets)
+                }, enabled = !locked && targets.isNotEmpty()) {
+                    UiText(if (targets.isNotEmpty() && targets.all(removeCovers::contains))
+                        "Descartar alterações da capa" else "Remover capa")
+                }
                 if (cover.isNotBlank()) {
                     coil.compose.AsyncImage(
                         model = File(cover),
@@ -434,7 +444,7 @@ import java.io.File
                     (
                         selected.isNotEmpty() || hasBatchActions(JSONObject(actions)) || cover.isNotBlank() ||
                             transferPath.isNotBlank() ||
-                            targets.any(recognized::has)
+                            targets.any { recognized.has(it) || it in removeCovers }
                         ),
                 modifier = Modifier.fillMaxWidth().testTag("batch-apply")
             ) {
@@ -531,6 +541,24 @@ import java.io.File
                                     false
                                 pasteTags()
                             })
+                            val clipboard = OndaStore.context.getSystemService(
+                                android.content.Context.CLIPBOARD_SERVICE
+                            ) as android.content.ClipboardManager
+                            val image = if (tagsMenu && clipboard.primaryClipDescription?.hasMimeType("image/*") == true)
+                                clipboard.primaryClip?.getItemAt(0)?.uri else null
+                            DropdownMenuItem(text = { UiText("Colar capa") },
+                                enabled = !locked && image != null && targets.isNotEmpty(),
+                                onClick = {
+                                    tagsMenu = false
+                                    image?.let { uri ->
+                                        vm.importLocal(uri, "batch-cover", dialog = true) { file ->
+                                            if (cover.isNotBlank() && cover != transferCover) File(cover).delete()
+                                            cover = file.absolutePath
+                                            removeCovers = arrayListOf()
+                                        }
+                                    }
+                                }
+                            )
                         }
                     }
                 }

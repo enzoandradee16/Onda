@@ -7,6 +7,7 @@ Item {
     required property var artwork
     required property string preview
     property bool keepAspectRatio: true
+    property bool hasSelection: false
     readonly property var pictures: artwork.items || []
     readonly property bool hasCover: pictures.length > 0
     readonly property bool canDescribe: hasCover && artwork.family !== "mp4"
@@ -23,7 +24,7 @@ Item {
         id: menu
         objectName: "metadataBatchCoverMenu"
         OndaMenuItem { text: bridge.translate("Adicionar capa"); enabled: !!panel.artwork.source; onTriggered: panel.command("add", {}) }
-        OndaMenuItem { text: bridge.translate("Remover capa"); enabled: panel.hasCover; onTriggered: panel.command("remove", {}) }
+        OndaMenuItem { text: bridge.translate("Remover capa"); enabled: panel.hasCover || panel.hasSelection; onTriggered: panel.command("remove", {}) }
         OndaMenuItem { text: bridge.translate("Substituir capa"); enabled: panel.hasCover; onTriggered: panel.command("replace", {}) }
         OndaMenuItem { text: bridge.translate("Extrair capa"); enabled: panel.hasCover; onTriggered: panel.command("extract", {}) }
         OndaMenuItem {

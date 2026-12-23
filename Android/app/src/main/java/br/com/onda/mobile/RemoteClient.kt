@@ -24,7 +24,7 @@ internal object RemoteClient {
             val connection = URL(endpoint + path).openConnection() as HttpURLConnection
             try {
                 connection.connectTimeout = 3000
-                connection.readTimeout = 3000
+                connection.readTimeout = if (path == "/v1/transfer") 15000 else 3000
                 connection.instanceFollowRedirects = false
                 connection.useCaches = false
                 if (token.isNotBlank()) connection.setRequestProperty("Authorization", "Bearer $token")

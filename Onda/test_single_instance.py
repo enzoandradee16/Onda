@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 import uuid
@@ -50,6 +51,23 @@ class SingleInstanceTests(unittest.TestCase):
             warning.assert_called_once_with()
             factory.assert_not_called()
             self.assertTrue(primary.activation_requested())
+
+    def test_file_requests_keep_paths_when_activation_signals_merge(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with (
+                patch.dict(os.environ, {"LOCALAPPDATA": folder}),
+                SingleInstance(self.name) as primary,
+            ):
+                first = Path(folder) / "Canção com espaços.flac"
+                second = Path(folder) / "Segunda faixa.wav"
+                result = self.child(
+                    f"g=SingleInstance({self.name!r}); g.notify_file({str(first)!r}); "
+                    f"g.notify_file({str(second)!r}); g.close()"
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(primary.activation_requested())
+                self.assertEqual(list(primary.take_files()), [str(first), str(second)])
+                self.assertEqual(list(primary.take_files()), [])
 
     def test_crashed_process_does_not_leave_a_stale_lock(self):
         code = f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r}); from single_instance import SingleInstance; g=SingleInstance({self.name!r}); print(g.primary, flush=True); input()"

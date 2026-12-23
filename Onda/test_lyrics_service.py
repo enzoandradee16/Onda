@@ -1,9 +1,33 @@
 import json, unittest, threading
+import tempfile
+import wave
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from lyrics_service import fetch_lyrics
 
 
 class LyricsServiceTests(unittest.TestCase):
+    def test_local_lyrics_load_without_a_network_request(self):
+        from mutagen.id3 import USLT
+        from mutagen.wave import WAVE
+
+        with tempfile.TemporaryDirectory() as temporary:
+            file = Path(temporary) / 'song.wav'
+            with wave.open(str(file), 'wb') as audio:
+                audio.setparams((1, 2, 8000, 0, 'NONE', ''))
+                audio.writeframes(bytes(16000))
+            tagged = WAVE(file)
+            tagged.add_tags()
+            tagged.tags.add(USLT(encoding=3, lang='por', text='Letra local'))
+            tagged.save()
+            session = MagicMock()
+            self.assertEqual(fetch_lyrics(file, session=session)['lines'], [(0, 'Letra local')])
+            file.with_suffix('.lrc').write_text('[00:00.00]Letra sincronizada', encoding='utf-8')
+            result = fetch_lyrics(file, session=session)
+            self.assertEqual(result['lines'], [(0, 'Letra sincronizada')])
+            self.assertTrue(result['synced'])
+            session.get.assert_not_called()
+
     def run_fetch(self, payload, status=200):
         session = MagicMock()
         response = session.get.return_value.__enter__.return_value

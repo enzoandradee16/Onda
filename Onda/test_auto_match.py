@@ -59,6 +59,30 @@ class AutoMatchTests(unittest.TestCase):
             resolve_youtube(catalog(), Mock(), choose, confirm=True)
         choose.assert_called_once_with(catalog(), [match])
 
+    def test_failed_automatic_match_can_open_picker_with_accumulated_results(self):
+        from matching import _find_youtube
+
+        record = dict(catalog(), album='')
+        different = candidate(duration=380)
+        downloader = Mock()
+        downloader.extract_info.side_effect = [{'entries': [different]}, {'entries': []}]
+
+        def find(row, logger, **options):
+            return _find_youtube(row, downloader, **options)
+
+        with (
+            patch('matching.find_youtube', side_effect=find),
+            patch('artist_alias_lookup.discover_aliases', return_value=[]),
+            patch('catalog_aliases.alternate_records', return_value=[]),
+        ):
+            choose = Mock(side_effect=lambda row, candidates: candidates[0])
+            result = resolve_youtube(
+                record, Mock(), choose, automatic=True, review_failed_match=True
+            )
+        choose.assert_called_once()
+        self.assertEqual(result['id'], different['id'])
+        self.assertTrue(result['manual_review'])
+
     def test_preferences_require_boolean(self):
         self.assertTrue(PreferenceStore.clean({"auto_match": True})["auto_match"])
         for value in ("true", 1, None):

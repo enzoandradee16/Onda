@@ -2,6 +2,7 @@
 
 import bisect
 import re
+from pathlib import Path
 from audio_library import lyrics_text
 
 
@@ -34,6 +35,35 @@ def parse_lrc(text):
 
 def read_lrc(path):
     return parse_lrc(lyrics_text(path))
+
+
+def read_local_lyrics(source):
+    from mutagen import File, MutagenError
+    from mutagen.id3 import ID3
+
+    path = Path(source)
+    if not path.is_file():
+        return [], False
+    try:
+        rows = read_lrc(path.with_suffix('.lrc'))
+        if rows:
+            return rows, True
+    except (OSError, ValueError):
+        pass
+    try:
+        audio = File(path)
+        tags = getattr(audio, 'tags', None) or {}
+        if isinstance(tags, ID3):
+            text = next((frame.text for frame in tags.getall('USLT') if frame.text), '')
+        else:
+            values = tags.get('lyrics') or tags.get('\xa9lyr') or []
+            text = values if isinstance(values, str) else next(iter(values), '')
+        if isinstance(text, str) and text.strip():
+            rows = parse_lrc(text)
+            return rows or [(0, text.strip())], bool(rows)
+    except (OSError, ValueError, MutagenError):
+        pass
+    return [], False
 
 
 def line_at(rows, seconds):

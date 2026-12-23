@@ -8,5 +8,6 @@ fun applyVersionSelection(config: JSONObject, settings: JSONObject): JSONObject 
     val automatic = !manual && settings.optBoolean("auto_match", false)
     put("auto_metadata", settings.optBoolean("auto_metadata", false))
     put("auto_match", automatic)
+    put("review_failed_youtube_match", settings.optBoolean("review_failed_youtube_match", true))
     put("confirm_version", manual)
 }
