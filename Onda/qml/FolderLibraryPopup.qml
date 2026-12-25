@@ -13,6 +13,7 @@ Pane {
     function saveFilters(changes) {
         workspace.setSetting("folder_library_filters", Object.assign({}, savedFilters, changes))
     }
+    readonly property bool grid: workspace.preferences.folder_library_view === "Grade"
     readonly property string cardSize: workspace.preferences.folder_library_card_size || "Médio"
     readonly property int coverSize: cardSize === "Pequeno" ? 32 : cardSize === "Grande" ? 64 : 48
     readonly property var sortKeys: ["title", "artist", "album", "duration", "added", "modified", "format"]
@@ -102,6 +103,7 @@ Pane {
                     onClosed: viewOptions.forceActiveFocus()
                     background: Card { tintPopup: true }
                     contentItem: OndaScrollView {
+                        ScrollBar.vertical.policy: contentHeight > availableHeight ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
                         rightPadding: contentHeight > availableHeight ? 14 : 0
                         contentWidth: availableWidth
                         contentHeight: fields.implicitHeight
@@ -188,6 +190,19 @@ Pane {
                             }
                             Label {
                                 Layout.topMargin: 4
+                                text: bridge.translate("Visualização")
+                                color: bridge.palette.muted
+                            }
+                            ChoiceBox {
+                                objectName: "localLibraryViewMode"
+                                Layout.fillWidth: true
+                                model: ["Lista", "Grade"]
+                                currentIndex: library.grid ? 1 : 0
+                                Accessible.name: bridge.translate("Visualização")
+                                onActivated: workspace.setSetting("folder_library_view", currentText)
+                            }
+                            Label {
+                                Layout.topMargin: 4
                                 text: bridge.translate("Tamanho dos cards")
                                 color: bridge.palette.muted
                                 font.weight: Font.DemiBold
@@ -205,12 +220,17 @@ Pane {
                 }
             }
         }
-        OndaListView {
+        GridView {
             id: tracks
             objectName: "localLibraryTracks"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 4
+            readonly property real contentAreaWidth: Math.max(0, width - 20)
+            readonly property real targetWidth: (library.cardSize === "Pequeno" ? 220 : library.cardSize === "Grande" ? 320 : 260) * bridge.fontScale
+            cellWidth: library.grid ? Math.min(contentAreaWidth, targetWidth) : contentAreaWidth
+            cellHeight: library.grid ? cellWidth + Math.ceil(142 * bridge.fontScale) : Math.max(library.coverSize, 40 * bridge.fontScale) + (library.cardSize === "Pequeno" ? 12 : 18)
+            clip: true
+            ScrollBar.vertical: OndaScrollBar {}
             model: {
                 const term = search.text.trim().toLowerCase()
                 const now = Date.now() / 1000
@@ -248,8 +268,8 @@ Pane {
                 required property int index
                 readonly property bool selected: library.selected.includes(modelData.path)
                 readonly property real verticalInset: library.cardSize === "Pequeno" ? 4 : 7
-                width: tracks.contentAreaWidth
-                implicitHeight: track.implicitHeight + 2 * verticalInset
+                width: tracks.cellWidth - (library.grid ? 8 : 0)
+                height: tracks.cellHeight - (library.grid ? 8 : 4)
                 radius: 9
                 color: selected ? Qt.tint(surfaceColor, Qt.alpha(bridge.palette.accent, .14))
                     : trackHover.hovered ? Qt.tint(surfaceColor, Qt.alpha(bridge.palette.text, .06)) : surfaceColor
@@ -269,6 +289,7 @@ Pane {
                 }
                 RowLayout {
                     id: track
+                    visible: !library.grid
                     anchors.fill: parent
                     anchors.leftMargin: 10
                     anchors.rightMargin: 10
@@ -363,6 +384,46 @@ Pane {
                         text: bridge.translate("Editar")
                         glyph: "metadata"
                         onClicked: workspace.invoke("folder_library_edit", {path: modelData.path})
+                    }
+                }
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    visible: library.grid
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        CheckBox {
+                            checked: localTrack.selected
+                            Accessible.name: bridge.translate("Selecionar") + " " + modelData.title
+                            onToggled: library.toggleTrack(modelData.path)
+                        }
+                        Item { Layout.fillWidth: true }
+                        QueueIconButton { text: bridge.translate("Editar"); glyph: "metadata"; onClicked: workspace.invoke("folder_library_edit", {path: modelData.path}) }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        objectName: "localLibraryGridCover"
+                        Layout.preferredHeight: width
+                        Layout.minimumHeight: width
+                        Layout.maximumHeight: width
+                        color: bridge.palette.input
+                        radius: gridArtwork.cornerRadius
+                        RoundedArtwork {
+                            id: gridArtwork
+                            anchors.fill: parent
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                            source: modelData.cover ? "data:image/png;base64," + modelData.cover : ""
+                        }
+                        LineIcon { anchors.centerIn: parent; glyph: "music"; ink: bridge.palette.muted; visible: gridArtwork.status !== Image.Ready }
+                    }
+                    Label { Layout.fillWidth: true; text: modelData.title; font.weight: Font.DemiBold; elide: Text.ElideRight; textFormat: Text.PlainText }
+                    Label { Layout.fillWidth: true; text: [modelData.artist, modelData.album, modelData.format].filter(Boolean).join(" · "); color: bridge.palette.muted; elide: Text.ElideRight; textFormat: Text.PlainText }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        QueueIconButton { text: bridge.translate("Reproduzir"); glyph: "play"; onClicked: workspace.invoke("folder_library_play", {path: modelData.path}) }
+                        ActionButton { Layout.fillWidth: true; compact: library.cardSize === "Pequeno"; text: bridge.translate("Adicionar à fila"); onClicked: workspace.invoke("folder_library_enqueue", {path: modelData.path}) }
                     }
                 }
                 MouseArea {

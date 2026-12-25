@@ -6,6 +6,7 @@
     "catalog_card_size": "Grande",
     "playlist_card_size": "Grande",
     "folder_library_card_size": "Médio",
+    "folder_library_view": "Lista",
     "folder_library_filters": {},
     "playback_card_size": "Padrão",
     "queue_view": "Compacto",

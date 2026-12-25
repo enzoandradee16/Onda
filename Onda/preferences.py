@@ -60,6 +60,7 @@ class PreferenceStore:
         "catalog_card_size",
         "playlist_card_size",
         "folder_library_card_size",
+        "folder_library_view",
         "folder_library_filters",
         "playback_card_size",
     )
@@ -174,6 +175,8 @@ class PreferenceStore:
                 result[name] = data[name]
         if data.get("folder_library_card_size") in ("Pequeno", "Médio", "Grande"):
             result["folder_library_card_size"] = data["folder_library_card_size"]
+        if data.get("folder_library_view") in ("Lista", "Grade"):
+            result["folder_library_view"] = data["folder_library_view"]
         library_filters = data.get("folder_library_filters")
         if isinstance(library_filters, dict):
             limits = dict(sort=6, order=1, duration=3, added=3, modified=3)
