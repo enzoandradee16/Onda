@@ -1954,7 +1954,7 @@ class DesktopWorkspace(QObject):
                 job['id']
                 for job in self.jobs
                 if job.get('interrupted')
-                and job['state'] not in ('Concluído', 'Em andamento')
+                and job['state'] not in ('Concluído', 'Em andamento', 'Aguardando escolha')
             }
             for job in self.jobs:
                 if job['id'] in ids:
@@ -3799,7 +3799,7 @@ class DesktopWorkspace(QObject):
                 {
                     queue_duplicate_key(job)
                     for job in self.jobs
-                    if job['state'] in ('Na fila', 'Em andamento', 'Concluído')
+                    if job['state'] in ('Na fila', 'Em andamento', 'Aguardando escolha', 'Concluído')
                 }
                 if config.get('detect_duplicates')
                 else set()
@@ -3968,7 +3968,8 @@ class DesktopWorkspace(QObject):
         ):
             return
         limit = int(self.settings.get('concurrent_downloads', 1))
-        if len(self.active) >= limit:
+        occupied = sum(not worker.get('waiting_version') for worker in self.active.values())
+        if occupied >= limit:
             return
         started = False
         reserve = RESERVES.get(self.settings.get('memory_reserve'), 0)
@@ -3988,12 +3989,24 @@ class DesktopWorkspace(QObject):
             return
         self.memory_waiting = False
         for job in self.jobs:
-            if len(self.active) >= limit:
+            if occupied >= limit:
                 break
             if job['state'] != 'Na fila' or not self.in_queue_scope(job):
                 continue
-            started = True
             identity = job['id']
+            worker = self.active.get(identity)
+            if worker is not None:
+                if worker['cancel'].is_set() or 'version_reply' not in worker:
+                    continue
+                reply = worker.pop('version_reply')
+                worker.pop('waiting_version', None)
+                job['state'] = 'Em andamento'
+                self.send_worker_reply(identity, reply)
+                started = True
+                occupied += 1
+                continue
+            started = True
+            occupied += 1
             cancel = threading.Event()
             self.active[identity] = {
                 'cancel': cancel,
@@ -4286,18 +4299,32 @@ class DesktopWorkspace(QObject):
         if callback:
             callback(reply)
         elif identity in self.active:
+            worker = self.active[identity]
             if reply.get('cancel'):
                 self.stop_job(identity)
-            process = self.active[identity].get('process')
-            if not reply.get('cancel') and process and process.poll() is None:
-                try:
-                    process.stdin.write(json.dumps(reply) + '\n')
-                    process.stdin.flush()
-                except (OSError, ValueError):
-                    self.stop_job(identity)
+            elif worker.get('waiting_version'):
+                job = self.job_by_id(identity)
+                if job and not worker['cancel'].is_set():
+                    worker['version_reply'] = dict(reply)
+                    job['state'] = 'Na fila'
+                    self.refresh_queue()
+                    self.save_queue()
+            else:
+                self.send_worker_reply(identity, reply)
         self._choice = {}
         self.choiceChanged.emit()
         self.next_choice()
+        if identity in self.active and 'version_reply' in self.active[identity]:
+            self.fill_queue()
+
+    def send_worker_reply(self, identity, reply):
+        process = self.active[identity].get('process')
+        if process and process.poll() is None:
+            try:
+                process.stdin.write(json.dumps(reply) + '\n')
+                process.stdin.flush()
+            except (OSError, ValueError):
+                self.stop_job(identity)
 
     def present_choice(self, identity, event, callback=None):
         if event.get('type') == 'choose_media':
@@ -4439,7 +4466,14 @@ class DesktopWorkspace(QObject):
         if kind in CHOICES:
             worker = self.active.get(identity)
             if worker and not worker['cancel'].is_set():
+                if kind == 'choose_version' and job:
+                    worker['waiting_version'] = True
+                    job['state'] = 'Aguardando escolha'
+                    self.refresh_queue()
+                    self.save_queue()
                 self.present_choice(identity, event)
+                if worker.get('waiting_version'):
+                    self.fill_queue()
             return
         if kind == 'done' and event.get('path') and job is None:
             self.library.add_history(

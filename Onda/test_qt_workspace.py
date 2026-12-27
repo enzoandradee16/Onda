@@ -1640,6 +1640,39 @@ class NativeDesktopTests(unittest.TestCase):
             server.server_close()
             thread.join()
 
+    def test_waiting_for_youtube_version_releases_slot_until_choice_can_resume(self):
+        from unittest.mock import Mock
+
+        self.ws.settings.update(concurrent_downloads=1, memory_reserve='Nenhuma')
+        first, second, third = self.ws.enqueue(
+            [f'https://example.com/{index}.mp3' for index in range(3)]
+        )
+        with patch.object(self.ws, 'launch_thread') as launch:
+            self.ws.begin_queue(manual=True)
+            self.assertEqual(launch.call_count, 1)
+            self.ws.on_event(first['id'], {'type': 'choose_version', 'candidates': []})
+            self.assertEqual(first['state'], 'Aguardando escolha')
+            self.assertEqual(second['state'], 'Em andamento')
+            self.assertEqual(launch.call_count, 2)
+            self.assertEqual(self.ws.library.load_queue()[0]['state'], 'Na fila')
+
+            process = Mock()
+            process.poll.return_value = None
+            self.ws.on_event('process', {'id': first['id'], 'process': process})
+            self.ws.replyChoice(first['id'], {'selected_id': 'video'})
+            self.assertEqual(first['state'], 'Na fila')
+            process.stdin.write.assert_not_called()
+
+            self.ws.on_event('finished', {'id': second['id'], 'success': True, 'cancelled': False})
+            process.stdin.write.assert_called_once_with('{"selected_id": "video"}\n')
+            self.assertEqual(first['state'], 'Em andamento')
+            self.assertEqual(third['state'], 'Na fila')
+            self.assertEqual(launch.call_count, 2)
+            self.ws.on_event('finished', {'id': first['id'], 'success': True, 'cancelled': False})
+            self.assertEqual(third['state'], 'Em andamento')
+            self.assertEqual(launch.call_count, 3)
+            self.ws.on_event('finished', {'id': third['id'], 'success': True, 'cancelled': False})
+
     def test_worker_interactive_protocol_and_cancellation(self):
         fixture = self.root / 'worker.py'
         fixture.write_text(

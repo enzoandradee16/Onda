@@ -92,7 +92,7 @@ class LibraryStore:
             if job.get("state") == "Concluído":
                 continue
             data = {key: value for key, value in job.items() if key in JOB_FIELDS}
-            if data.get("state") == "Em andamento":
+            if data.get("state") in ("Em andamento", "Aguardando escolha"):
                 data["state"] = "Na fila"
                 data["interrupted"] = True
             rows.append((len(rows), json.dumps(data, ensure_ascii=False)))

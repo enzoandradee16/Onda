@@ -6,6 +6,10 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
+private class WaitingVersion {
+    @Volatile var reply: JSONObject? = null
+}
+
 object DownloadRuntime {
     val running = AtomicBoolean(false)
     val ids: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -66,6 +70,7 @@ suspend fun runDownloads(
     OndaStore.queueTiming.setRunning(true)
     OndaStore.running.value = true
     val tasks = mutableMapOf<String, Job>()
+    val waitingVersions = ConcurrentHashMap<String, WaitingVersion>()
     val attempted = mutableSetOf<String>()
     var finishedNormally = false
     val selection =
@@ -107,13 +112,23 @@ suspend fun runDownloads(
             OndaStore.queuePause.value = ""
             OndaStore.queueTiming.setRunning(true)
             val limit = OndaStore.settings.value.optInt("concurrent_downloads", 1).coerceIn(1, 4)
-            while (tasks.size < limit) {
+            while (tasks.keys.count { !waitingVersions.containsKey(it) } < limit) {
                 val item =
                     OndaStore.items.value.firstOrNull {
-                        it.state == "Pendente" && it.id !in DownloadRuntime.ids &&
+                        it.state == "Pendente" &&
+                            (it.id !in DownloadRuntime.ids || waitingVersions[it.id]?.reply != null) &&
                             selection.accepts(it.id)
                     }
                         ?: break
+                val waiting = waitingVersions[item.id]
+                if (waiting != null) {
+                    val reply = waiting.reply ?: break
+                    if (waitingVersions.remove(item.id, waiting)) {
+                        OndaStore.update(item.id, "Baixando", activity = "Preparando download…")
+                        MobileEngine.reply(item.id, reply)
+                    }
+                    continue
+                }
                 attempted.add(item.id)
                 DownloadRuntime.ids.add(item.id)
                 OndaStore.active.value = DownloadRuntime.ids.firstOrNull().orEmpty()
@@ -237,7 +252,22 @@ suspend fun runDownloads(
                                             "Aguardando escolha",
                                             activity = "Aguardando sua escolha"
                                         )
-                                        OndaStore.ask(item.id, event)
+                                        if (event.optString("type") == "choose_version") {
+                                            val waiting = WaitingVersion()
+                                            waitingVersions[item.id] = waiting
+                                            OndaStore.ask(item.id, event) { reply ->
+                                                if (reply.optBoolean("cancel")) {
+                                                    MobileEngine.reply(item.id, reply)
+                                                } else if (waitingVersions[item.id] === waiting &&
+                                                    !DownloadRuntime.stopped && item.id !in DownloadRuntime.pauseCancelled
+                                                ) {
+                                                    OndaStore.update(item.id, "Pendente", activity = "")
+                                                    waiting.reply = reply
+                                                }
+                                            }
+                                        } else {
+                                            OndaStore.ask(item.id, event)
+                                        }
                                         notify("Abra o ONDA para confirmar sua escolha", null)
                                     }
 
@@ -305,6 +335,7 @@ suspend fun runDownloads(
                         )
                     } finally {
                         OndaStore.dismissQuestions(item.id)
+                        waitingVersions.remove(item.id)
                         DownloadRuntime.ids.remove(item.id)
                         DownloadRuntime.pauseCancelled.remove(item.id)
                         OndaStore.active.value =
