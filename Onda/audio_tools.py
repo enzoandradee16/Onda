@@ -17,10 +17,7 @@ def network_input_options(url):
     """Give Android's native FFmpeg its bundled trust store for HTTPS inputs."""
     from urllib.parse import urlsplit
 
-    if not hasattr(sys, 'getandroidapilevel') or urlsplit(url).scheme not in (
-        'http',
-        'https',
-    ):
+    if not hasattr(sys, 'getandroidapilevel') or urlsplit(url).scheme != 'https':
         return []
     import certifi
 

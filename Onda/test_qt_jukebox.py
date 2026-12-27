@@ -655,6 +655,108 @@ class QtJukeboxTests(unittest.TestCase):
             self.assertTrue(all(not worker.is_alive() for worker in bridge.workers))
             self.assertFalse(bridge.state['playing'])
 
+    def test_local_analysis_completion_keeps_normal_audio_and_position(self):
+        for paused in (False, True):
+            with self.subTest(paused=paused):
+                bridge = self.bridge()
+                bridge._params = (45, 35, 25, True)
+                source = str(Path(self.temp.name) / 'local.wav')
+                entry = dict(id='local', kind='file', source=source, title='Local')
+                bridge.playlist = [entry]
+                bridge.queue_index = 0
+                provisional = dict(_stream={'url': source}, _local_playback=source, title='Local', duration=60)
+                bridge.model = provisional
+                bridge.online.position = 13.25
+                bridge.update_state(playing=True, paused=paused)
+                if paused:
+                    bridge.paused.set()
+                prepared = dict(title='Local', cache=self.temp.name, duration=60, beats=[0, 1, 60], links=0)
+                with (
+                    patch.object(bridge, 'activate_queued') as activate,
+                    patch.object(bridge, 'prepare_next_queued'),
+                ):
+                    bridge.handle_event(0, 'queue_prepared', dict(id='local', model=prepared))
+                    activate.assert_not_called()
+                    self.assertIs(bridge.model, provisional)
+                    self.assertEqual(bridge.sourcePosition, 13.25)
+                    self.assertTrue(bridge.state['playing'])
+                    self.assertEqual(bridge.state['paused'], paused)
+                    self.assertEqual(entry['analysis'], 'ready')
+                    with patch.object(bridge, 'start_worker'):
+                        bridge.setParams(45, 35, 25, False)
+                    activate.assert_not_called()
+                    self.assertIs(bridge._stream_preparation.model, bridge._prepared['local'])
+                    bridge.handle_event(0, 'stream_prepared', bridge._stream_preparation)
+                    activate.assert_called_once_with(0, bridge._prepared['local'], auto_play=not paused, continuation=True)
+                    self.assertEqual(entry['restore_seconds'], 13.25)
+
+    def test_pcm_continuation_starts_at_selected_gain_and_keeps_outgoing_audio(self):
+        from jukebox import Cancelled
+        from unittest.mock import Mock
+
+        bridge = self.bridge()
+        from jukebox import prepare
+        from test_jukebox import song
+
+        source = Path(self.temp.name) / 'handoff.wav'
+        song(source)
+        bridge.model = prepare(source, str(TOOLS))
+        bridge.update_state(ready=True)
+        bridge._params = (45, 35, 25, True)
+        for overlap in (False, True):
+            with self.subTest(overlap=overlap):
+                samples = []
+                outgoing = Mock() if overlap else None
+                bridge.online.outgoing = outgoing
+                bridge.online.fade_in = None
+
+                class Output:
+                    def __init__(self, progress):
+                        self.last_gain = 1.0
+                    def write(self, data, cancelled, paused):
+                        samples.append((self.last_gain, self.gain(), outgoing.cancel.called if outgoing else False))
+                        raise Cancelled()
+                    def close(self):
+                        pass
+
+                with patch('jukebox_audio.PcmOutput', Output):
+                    bridge.playPause(continuation=True)
+                    self.wait_for(lambda: bool(samples))
+                    self.assertLess(samples[0][0], 1.0)
+                    if overlap:
+                        self.assertAlmostEqual(samples[0][0], volume_gain(25))
+                        self.assertAlmostEqual(samples[0][1], volume_gain(25))
+                        self.assertTrue(samples[0][2])
+                        outgoing.stopped.wait.assert_called_once_with(0.25)
+                    else:
+                        self.assertAlmostEqual(samples[0][0], samples[0][1])
+                    bridge.stop()
+                    self.wait_for(lambda: all(not worker.is_alive() for worker in bridge.workers))
+
+    def test_stream_analysis_preserves_position_and_paused_transport(self):
+        from types import SimpleNamespace
+
+        bridge = self.bridge()
+        source = dict(_stream={'url': 'https://example.com/stream'}, title='Streaming', duration=120)
+        bridge.model = source
+        bridge.online.position = 37.125
+        bridge.queue_index = 0
+        bridge.playlist = [dict(id='stream', title='Streaming')]
+        prepared = dict(cache=self.temp.name, title='Streaming', beats=[0, 1, 120], duration=120, links=0)
+        for paused in (False, True):
+            with self.subTest(paused=paused):
+                bridge.update_state(playing=True, paused=paused)
+                if paused:
+                    bridge.paused.set()
+                else:
+                    bridge.paused.clear()
+                job = SimpleNamespace(source=source, model=prepared, cancelled=threading.Event(), effects=bridge._effects)
+                bridge._stream_preparation = job
+                with patch.object(bridge, 'activate_queued') as activate:
+                    bridge.handle_event(bridge.revision, 'stream_prepared', job)
+                    activate.assert_called_once_with(0, prepared, auto_play=not paused, continuation=True)
+                    self.assertEqual(bridge.playlist[0]['restore_seconds'], 37.125)
+
     def test_queue_prepares_serially_and_plays_without_a_second_analysis(self):
         bridge = self.bridge()
         model = self.prepare_model(bridge)

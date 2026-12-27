@@ -47,6 +47,21 @@ class CoverOptimizationTests(unittest.TestCase):
             tags.add_tags()
             tags.tags.add(APIC(mime='image/jpeg', type=3, data=raw.getvalue()))
             tags.save()
+            original_audio = path.read_bytes()
+            self.assertEqual(
+                Image.open(io.BytesIO(base64.b64decode(cover_preview(path, size=None)))).size,
+                (1200, 1000),
+            )
+            from folder_library import scan_folders
+            from threading import Event
+
+            rows = scan_folders([folder], Event())
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(
+                Image.open(io.BytesIO(base64.b64decode(rows[0]['cover']))).size,
+                (1200, 1000),
+            )
+            self.assertEqual(path.read_bytes(), original_audio)
             self.assertEqual(
                 Image.open(
                     io.BytesIO(base64.b64decode(cover_preview(path, size=768)))

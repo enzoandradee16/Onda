@@ -1,6 +1,8 @@
 """Scan user-selected music folders without following directory links."""
 
 import hashlib
+import gzip
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -113,8 +115,59 @@ def scan_folders(folders, cancel):
                     duration=record.get('duration', 0),
                     added=getattr(info, 'st_birthtime', info.st_ctime if os.name == 'nt' else None),
                     modified=info.st_mtime,
-                    cover=cover_preview(path, size=64),
+                    cover=cover_preview(path, size=None),
                 )
+    return sorted(rows.values(), key=lambda row: row['title'].casefold())
+
+
+def load_folder_index(folders, cancel, directory, refresh=False):
+    """Restore saved folders without touching their audio files unless refreshed."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    rows = {}
+    keep = set()
+    for folder in folders:
+        if cancel.is_set():
+            return []
+        key = os.path.normcase(os.path.realpath(folder))
+        name = hashlib.sha256(key.encode('utf-8')).hexdigest() + '.json.gz'
+        keep.add(name)
+        target = directory / name
+        saved = None
+        if not refresh:
+            try:
+                with gzip.open(target, 'rt', encoding='utf-8') as stream:
+                    snapshot = json.load(stream)
+                if (isinstance(snapshot, dict) and snapshot.get('version') == 1
+                        and snapshot.get('folder') == key
+                        and isinstance(snapshot.get('rows'), list)
+                        and all(isinstance(row, dict) and isinstance(row.get('path'), str)
+                                and isinstance(row.get('title'), str) for row in snapshot['rows'])):
+                    saved = snapshot['rows']
+            except (OSError, ValueError, EOFError):
+                pass
+        if saved is None:
+            saved = scan_folders([folder], cancel)
+            if cancel.is_set():
+                return []
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=directory, suffix='.tmp', delete=False) as stream:
+                    temporary = Path(stream.name)
+                with gzip.open(temporary, 'wt', encoding='utf-8', compresslevel=1) as stream:
+                    json.dump(dict(version=1, folder=key, rows=saved), stream, ensure_ascii=False)
+                if cancel.is_set():
+                    return []
+                os.replace(temporary, target)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+        for row in saved:
+            rows.setdefault(row['path'], row)
+    if not cancel.is_set():
+        for target in directory.glob('*.json.gz'):
+            if re.fullmatch(r'[a-f0-9]{64}\.json\.gz', target.name) and target.name not in keep:
+                target.unlink(missing_ok=True)
     return sorted(rows.values(), key=lambda row: row['title'].casefold())
 
 

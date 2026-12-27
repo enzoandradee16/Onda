@@ -678,7 +678,10 @@ private val LocalPageSwipeExclusions = staticCompositionLocalOf<MutableMap<Any, 
         item { PageTitle("Mais", "Todas as ferramentas do ONDA") }
         for (groupKey in groupOrder) {
             val (heading, keys) = moreGroups.getValue(groupKey)
-            val shown = visible.filter { it in keys }
+            val shown = visible.filter { it in keys }.toMutableList()
+            if (groupKey == "library") {
+                shown.add(shown.indexOf("Playlists / Álbuns") + 1, "Biblioteca de pastas")
+            }
             if (shown.isNotEmpty()) item {
                 UiText(
                     heading.uppercase(),
@@ -693,9 +696,10 @@ private val LocalPageSwipeExclusions = staticCompositionLocalOf<MutableMap<Any, 
                     "Conversor de vídeos" -> "convert" to "Converta áudio e vídeo";
                     "Metadados" -> "tag" to "Edite informações, capa e letras";
                     "Playlists / Álbuns" -> "album" to "Importe e organize suas coleções";
+                    "Biblioteca de pastas" -> "folder" to "Músicas locais e transferências do PC";
                     else -> "history" to "Consulte seus downloads anteriores"
                 }
-                MoreRow(tabLabel(name), detail, icon) { onNavigate(name) }
+                MoreRow(if (name == "Biblioteca de pastas") "Biblioteca local" else tabLabel(name), detail, icon) { onNavigate(name) }
             }
         }
         item {
@@ -708,7 +712,6 @@ private val LocalPageSwipeExclusions = staticCompositionLocalOf<MutableMap<Any, 
         }
         item { MoreRow("Sessão do YouTube", "", "play", onYouTube) }
         item { MoreRow("Controlar ONDA no PC", "Mesma rede Wi-Fi", "play", onRemote) }
-        item { MoreRow("Biblioteca de pastas", "Músicas locais e transferências do PC", "folder") { onNavigate("Biblioteca de pastas") } }
         item { MoreRow("Falhas da fila", "", "download", onFailures) }
         item { MoreRow("Licenças e fontes", "", "more", onLicenses) }
         item {

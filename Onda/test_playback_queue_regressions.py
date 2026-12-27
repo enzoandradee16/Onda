@@ -3,15 +3,33 @@ from unittest.mock import Mock, patch
 from matching import version_signature
 from search_evidence import explicit_conflict
 from qt_online_playback_ui import OnlinePlayback
+from types import SimpleNamespace
+
+
+def playback_bridge(**values):
+    defaults = dict(queue_index=-1, _local_tags={}, _next_local_lyrics=None,
+                    _queue_history=[], repeatSection=[], model=None, load_local_track_details=Mock())
+    defaults.update(values)
+    return SimpleNamespace(**defaults)
 
 
 class PlaybackRegressionTests(unittest.TestCase):
+    def test_effect_handoff_releases_the_old_output_instead_of_crossfading_both(self):
+        player = OnlinePlayback(Mock(transitionSeconds=10))
+        old = Mock()
+        player.outgoing = old
+        player.finish_handoff()
+        old.cancel.assert_called_once()
+        old.stopped.wait.assert_called_once_with(0.25)
+        self.assertEqual(player.gain(), 1)
+        self.assertIsNone(player.outgoing)
+
     def test_output_failure_can_honor_an_already_prepared_switch_request(self):
         from types import SimpleNamespace
         from qt_jukebox_ui import JukeboxBridge
 
         model = {'cache': 'prepared'}
-        bridge = SimpleNamespace(
+        bridge = playback_bridge(
             closed=False,
             revision=7,
             playlist=[{'id': 'next'}],
@@ -31,9 +49,9 @@ class PlaybackRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, 'analysis.json').write_text('{}')
             model = dict(cache=directory)
-            bridge = SimpleNamespace(
+            bridge = playback_bridge(
                 _transport_revision=0,
-                playlist=[dict(id='local')],
+                playlist=[dict(id='local', kind='file', source='local.wav')],
                 _prepared={'local': model},
                 model={'_stream': {'url': 'https://example.com/audio'}},
                 _state={'playing': True},
@@ -47,9 +65,9 @@ class PlaybackRegressionTests(unittest.TestCase):
         from types import SimpleNamespace
         from qt_jukebox_ui import JukeboxBridge
 
-        bridge = SimpleNamespace(
+        bridge = playback_bridge(
             _transport_revision=0,
-            playlist=[dict(id='waiting', analysis='pending')],
+            playlist=[dict(id='waiting', kind='catalog', analysis='pending')],
             _prepared={},
             _switch_pending=None,
             prepare_next_queued=Mock(),
@@ -62,7 +80,7 @@ class PlaybackRegressionTests(unittest.TestCase):
         from types import SimpleNamespace
         from qt_jukebox_ui import JukeboxBridge
 
-        bridge = SimpleNamespace(
+        bridge = playback_bridge(
             closed=False,
             _queue_preparing=False,
             _queue_timeout_timer=Mock(),
@@ -79,7 +97,7 @@ class PlaybackRegressionTests(unittest.TestCase):
             _switch_pending=None,
             _switch_after=None,
             _switch_models={},
-            normal_next_index=lambda: 1,
+            normal_next_index=lambda **_: 1,
             config=lambda: {},
             can_stream=lambda: True,
             _state={'playing': False},
@@ -100,7 +118,7 @@ class PlaybackRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, 'analysis.json').touch()
             model = {'cache': folder}
-            bridge = SimpleNamespace(
+            bridge = playback_bridge(
                 closed=False,
                 _queue_preparing=False,
                 _queue_timeout_timer=Mock(),
@@ -115,7 +133,7 @@ class PlaybackRegressionTests(unittest.TestCase):
                 _switch_pending=None,
                 _switch_after=None,
                 _switch_models={},
-                normal_next_index=lambda: 0,
+                normal_next_index=lambda **_: 0,
                 config=lambda: {},
                 can_stream=lambda: False,
                 _state={'playing': True},
@@ -175,11 +193,11 @@ class PlaybackRegressionTests(unittest.TestCase):
         from qt_jukebox_ui import JukeboxBridge
 
         cancelled = threading.Event()
-        bridge = SimpleNamespace(
+        bridge = playback_bridge(
             closed=False,
             _queue_preparing=True,
             _autoplay_entry=None,
-            normal_next_index=lambda: 1,
+            normal_next_index=lambda **_: 1,
             playlist=[dict(id='current'), dict(id='next')],
             _prepared={},
             _queue_cancel={'old': cancelled},
@@ -208,8 +226,8 @@ class PlaybackRegressionTests(unittest.TestCase):
         from types import SimpleNamespace
         from qt_jukebox_ui import JukeboxBridge
 
-        bridge = SimpleNamespace(
-            model={'_stream': {}},
+        bridge = playback_bridge(
+            model={'_stream': {'url': 'https://example.com/audio'}},
             online=SimpleNamespace(outgoing=None),
             _params=(0, 0, 0, True),
             _state={'playing': True},
@@ -218,7 +236,7 @@ class PlaybackRegressionTests(unittest.TestCase):
             preferences={'jukebox_gradual_transition': True},
             _switch_pending=None,
             _autoplay_entry=None,
-            normal_next_index=lambda: 1,
+            normal_next_index=lambda **_: 1,
             normal_remaining=lambda: 1,
             transitionSeconds=2,
             playlist=[dict(id='current'), dict(id='next')],
@@ -259,7 +277,7 @@ class PlaybackRegressionTests(unittest.TestCase):
         from types import SimpleNamespace
         from qt_jukebox_ui import JukeboxBridge
 
-        bridge = SimpleNamespace(
+        bridge = playback_bridge(
             model={'_stream': {'url': 'https://example.com/audio'}},
             online=SimpleNamespace(outgoing=object()),
             nextTrack=Mock(),
@@ -282,11 +300,11 @@ class PlaybackRegressionTests(unittest.TestCase):
         from qt_jukebox_ui import JukeboxBridge
 
         active = threading.Event()
-        bridge = SimpleNamespace(
+        bridge = playback_bridge(
             closed=False,
             _queue_preparing=True,
             _autoplay_entry='new-collection',
-            normal_next_index=lambda: 1,
+            normal_next_index=lambda **_: 1,
             playlist=[dict(id='current'), dict(id='old-next')],
             _prepared={},
             _queue_cancel={'new-collection': active},

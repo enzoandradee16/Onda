@@ -255,8 +255,11 @@ Pane {
             }
             WorkspaceView { id: workspaceArea; objectName: "workspaceArea"; visible: workspace.currentPage !== "jukebox" && workspace.currentPage !== "folder_library"; Layout.fillWidth: true; Layout.fillHeight: true; Layout.leftMargin: 24; Layout.rightMargin: 24; Layout.bottomMargin: 16 }
             Loader {
-                active: workspace.currentPage === "folder_library"
-                visible: active
+                visible: workspace.currentPage === "folder_library"
+                active: opened
+                property bool opened: false
+                onVisibleChanged: if (visible) opened = true
+                Component.onCompleted: if (visible) opened = true
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.leftMargin: 24

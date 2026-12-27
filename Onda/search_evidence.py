@@ -39,12 +39,30 @@ def release_year(record):
     return int(match[1]) if match else None
 
 
+def topic_channel_artist(candidate):
+    channel = candidate.get('channel') or candidate.get('uploader') or ''
+    match = re.fullmatch(r'(.+?)\s+[-–—]\s+(?:topic|tema)\s*', channel, re.I)
+    return match[1].strip() if match else ''
+
+
+def artist_topic_channel(record, candidate):
+    from artist_aliases import artist_names
+    from matching import without_guest_credit
+
+    channel_artist = words(without_guest_credit(topic_channel_artist(candidate))) - {'and', 'with'}
+    return bool(channel_artist) and any(
+        channel_artist == tokens
+        for name in record.get('artists') or []
+        if isinstance(name, str) and name.strip()
+        for tokens, _ in artist_names(name, record)
+    )
+
+
 def video_identity(candidate):
     # Structured music fields are usable only for auto-generated Topic uploads.
     # Arbitrary descriptions and verification badges do not prove track identity.
-    channel = candidate.get("channel") or candidate.get("uploader") or ""
     if (
-        not channel.endswith(" - Topic")
+        not topic_channel_artist(candidate)
         or not candidate.get("track")
         or not candidate.get("artist")
     ):

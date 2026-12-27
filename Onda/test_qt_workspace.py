@@ -54,6 +54,71 @@ class NativeDesktopTests(unittest.TestCase):
         self.ws = DesktopWorkspace(self.bridge)
         self.ws.settings['ffmpeg'] = str(TOOLS)
 
+    def test_library_rows_notify_only_when_library_content_changes(self):
+        notifications = []
+        self.ws.folderLibraryRowsChanged.connect(lambda: notifications.append(True))
+        rows = [dict(path='fixture.wav', title='Fixture', cover='original artwork')]
+        self.ws.setOption('folderLibraryRows', rows)
+        self.assertEqual(self.ws.folderLibraryRows, rows)
+        self.ws.setOption('jukeboxQuery', 'another search')
+        self.ws.selectPage('jukebox')
+        self.ws.selectPage('folder_library')
+        self.assertEqual(notifications, [True])
+        self.assertIs(self.ws.folderLibraryRows, rows)
+
+    def test_effect_speed_matches_the_rounded_percentage_shown_in_the_ui(self):
+        self.ws.options['speed'] = 99.8
+        self.ws.sync_unified_effects()
+        self.assertEqual(self.ws.options['speed'], 100)
+        self.assertEqual(self.bridge._effects['speed'], 100)
+        self.ws.setOption('effectsEnabled', True)
+        self.ws.setOption('reverb', 0)
+        for value, expected in ((99.8, 100), (100.2, 100), (84.8, 85)):
+            self.ws.setOption('speed', value)
+            self.assertEqual(self.ws.options['speed'], expected)
+            self.assertEqual(self.bridge._effects['speed'], expected)
+
+    def test_qml_library_navigation_preserves_loaded_cards_and_model(self):
+        from qt_desktop_ui import create_application, close_application
+        from PySide6.QtCore import QObject
+        from PySide6.QtTest import QSignalSpy
+
+        app, engine, bridge = create_application(complete=False)
+        ws = engine.workspace
+        window = engine.rootObjects()[0]
+        def find_card(item):
+            if item.objectName() == 'localLibraryTrack':
+                return item
+            for child in item.childItems():
+                found = find_card(child)
+                if found is not None:
+                    return found
+        try:
+            ws.selectPage('folder_library')
+            self.settle()
+            self.wait_for(lambda: 'folder_library_scan' not in ws.tasks)
+            ws.setOption('folderLibraryRows', [dict(
+                path=f'fixture-{i}.wav', title=f'Fixture {i}', artist='', album='',
+                genre='', format='WAV', duration=240, added=0, modified=0, cover='',
+            ) for i in range(303)])
+            self.settle()
+            tracks = window.findChild(QObject, 'localLibraryTracks')
+            card = find_card(tracks)
+            self.assertIsNotNone(card)
+            count_changed = QSignalSpy(tracks.countChanged)
+            for i in range(3):
+                ws.selectPage('jukebox')
+                self.settle()
+                ws.setOption('jukeboxQuery', str(i))
+                ws.selectPage('folder_library')
+                self.settle()
+                self.assertIs(window.findChild(QObject, 'localLibraryTracks'), tracks)
+                self.assertIs(find_card(tracks), card)
+                self.assertEqual(tracks.property('count'), 303)
+            self.assertEqual(count_changed.count(), 0)
+        finally:
+            close_application(engine, bridge)
+
     def tearDown(self):
         self.ws.shutdown()
         self.bridge.shutdown()
@@ -90,6 +155,26 @@ class NativeDesktopTests(unittest.TestCase):
         path = self.root / name
         song(path)
         return path
+
+    def test_folder_library_reuses_saved_index_until_manual_refresh(self):
+        from folder_library import scan_folders
+
+        music = self.root / 'music'
+        music.mkdir()
+        self.tone('music/track.wav')
+        with patch('folder_library.scan_folders', wraps=scan_folders) as scan:
+            self.ws.folder_library_action('folder_library_add', {'folders': [str(music)]})
+            self.task_done('folder_library_scan')
+            self.assertEqual(len(self.ws.options['folderLibraryRows']), 1)
+            self.assertEqual(scan.call_count, 1)
+            self.ws.setOption('folderLibraryRows', [])
+            self.ws.folder_library_action('folder_library_reload', {'cached': True})
+            self.task_done('folder_library_scan')
+            self.assertEqual(len(self.ws.options['folderLibraryRows']), 1)
+            self.assertEqual(scan.call_count, 1)
+            self.ws.folder_library_action('folder_library_reload', {})
+            self.task_done('folder_library_scan')
+            self.assertEqual(scan.call_count, 2)
 
     def test_restore_unminimizes_existing_window(self):
         from unittest.mock import Mock
@@ -1467,12 +1552,14 @@ class NativeDesktopTests(unittest.TestCase):
         )
         self.assertEqual(
             {row['key'] for row in rows[1:split]},
-            {'catalog', 'downloads', 'queue', 'playlists', 'history', 'effects'},
+            {'catalog', 'downloads', 'queue', 'playlists', 'folder_library', 'history', 'effects'},
         )
         self.assertEqual(
             {row['key'] for row in rows[split + 1 :]},
             {'images', 'converter', 'metadata'},
         )
+        keys = [row['key'] for row in rows if 'key' in row]
+        self.assertEqual(keys.index('folder_library'), keys.index('playlists') + 1)
 
     def test_comparison_summary_is_readable_and_notifications_can_be_disabled(self):
         messages = []

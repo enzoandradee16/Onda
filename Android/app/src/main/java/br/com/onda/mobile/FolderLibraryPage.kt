@@ -3,7 +3,6 @@ package br.com.onda.mobile
 import android.content.Intent
 import android.net.Uri
 import android.media.MediaMetadataRetriever
-import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -27,11 +26,14 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.util.UUID
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FolderLibraryPage(vm: OndaViewModel, sharing: LibraryShareController, onEdit: (Uri) -> Unit) {
     val context = LocalContext.current
+    val libraryCache = remember(context) { FolderLibraryCache(File(context.filesDir, "folder-library")) }
     val store = remember(context) { context.getSharedPreferences("folder-library", 0) }
     var folders by remember(store) { mutableStateOf(store.getStringSet("folders", emptySet()).orEmpty().toList().sorted()) }
     var rows by remember { mutableStateOf(emptyList<JSONObject>()) }
@@ -51,6 +53,8 @@ internal fun FolderLibraryPage(vm: OndaViewModel, sharing: LibraryShareControlle
     var loading by remember { mutableStateOf(false) }
     var devices by remember { mutableStateOf(false) }
     var libraryMenu by remember { mutableStateOf(false) }
+    var loadedRevision by remember { mutableIntStateOf(0) }
+    var loadedReceivedRevision by remember { mutableIntStateOf(sharing.receivedRevision) }
     val nearby = sharing.nearby
     var recipient by remember { mutableStateOf<PlaybackDevice?>(null) }
     var showRecipients by remember { mutableStateOf(false) }
@@ -83,15 +87,39 @@ internal fun FolderLibraryPage(vm: OndaViewModel, sharing: LibraryShareControlle
     }
     LaunchedEffect(folders, revision, sharing.receivedRevision) {
         loading = true
-        rows = emptyList()
+        val refresh = revision != loadedRevision || sharing.receivedRevision != loadedReceivedRevision
         try {
             rows = withContext(Dispatchers.IO) {
-                folders.flatMap { folder ->
-                    playlistInventory(context, Uri.parse(folder), JSONArray()) { ensureActive() }.objects()
-                }.filter { it.optString("filename").substringAfterLast('.').lowercase() in setOf("mp3", "m4a", "flac", "wav", "ogg", "opus", "aac") }
-                    .distinctBy { it.optString("path") }
-                    .sortedBy { it.optString("title").lowercase() }
+                val loaded = folders.flatMap { folder ->
+                    ensureActive()
+                    val cached = if (refresh) null else libraryCache.readIndex(folder)?.let { raw ->
+                        runCatching {
+                            val snapshot = JSONObject(raw)
+                            require(snapshot.getInt("version") == 1 && snapshot.getString("folder") == folder)
+                            snapshot.getJSONArray("rows").objects().also { cachedRows ->
+                                require(cachedRows.all { it.optString("path").isNotBlank() &&
+                                    it.optString("_folder_uri") == folder && it.optString("_library_revision").isNotBlank() })
+                            }
+                        }.getOrNull()
+                    }
+                    cached ?: run {
+                        val generation = UUID.randomUUID().toString()
+                        val found = playlistInventory(context, Uri.parse(folder), JSONArray()) { ensureActive() }
+                            .objects().filter { isLibraryAudio(it.optString("filename")) }
+                            .onEach { it.put("_folder_uri", folder).put("_library_revision", generation) }
+                        ensureActive()
+                        libraryCache.writeIndex(folder, JSONObject().put("version", 1).put("folder", folder)
+                            .put("rows", JSONArray(found)).toString())
+                        libraryCache.discardArtwork(folder)
+                        found
+                    }
+                }.distinctBy { it.optString("path") }.sortedBy { it.optString("title").lowercase() }
+                ensureActive()
+                libraryCache.retainFolders(folders)
+                loaded
             }
+            loadedRevision = revision
+            loadedReceivedRevision = sharing.receivedRevision
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
@@ -235,34 +263,41 @@ internal fun FolderLibraryPage(vm: OndaViewModel, sharing: LibraryShareControlle
                 val uri = Uri.parse(row.getString("path"))
                 Card(Modifier.fillMaxWidth(), border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))) {
                     Column(Modifier.padding(if (cardSize == "Pequeno") 8.dp else 12.dp)) {
-                        val artwork by produceState(JSONObject(), uri) {
+                        val artworkVersion = row.optString("_library_revision")
+                        val artwork by produceState(JSONObject(), uri, artworkVersion) {
                             value = withContext(Dispatchers.IO) {
-                                val retriever = MediaMetadataRetriever()
                                 try {
-                                    retriever.setDataSource(context, uri)
-                                    val cover = retriever.embeddedPicture?.takeIf { it.size <= 2 * 1024 * 1024 }
-                                    JSONObject().put("cover", cover?.let { Base64.encodeToString(it, Base64.NO_WRAP) }.orEmpty())
-                                } catch (_: RuntimeException) {
+                                    val image = libraryCache.artwork(row.optString("_folder_uri"), uri.toString(), artworkVersion) {
+                                        val retriever = MediaMetadataRetriever()
+                                        try {
+                                            retriever.setDataSource(context, uri)
+                                            retriever.embeddedPicture
+                                        } finally {
+                                            retriever.release()
+                                        }
+                                    }
+                                    JSONObject().put("record", JSONObject().put("cover_url", image?.let { Uri.fromFile(it).toString() }.orEmpty()))
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
                                     JSONObject()
-                                } finally {
-                                    retriever.release()
                                 }
                             }
                         }
                         val details: @Composable () -> Unit = {
                             Column {
-                                Text(row.optString("title"), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(row.optString("title"), style = MaterialTheme.typography.titleMedium, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(listOf(row.stringList("artists"), row.optString("album"), row.optString("filename").substringAfterLast('.', "").uppercase())
-                                    .filter(String::isNotBlank).joinToString(" · "), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    .filter(String::isNotBlank).joinToString(" · "), style = MaterialTheme.typography.bodySmall, minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         if (grid) {
-                            EffectsArtwork(artwork, Modifier.fillMaxWidth().aspectRatio(1f))
+                            EffectsArtwork(artwork, Modifier.fillMaxWidth().aspectRatio(1f), fullResolution = true)
                             Spacer(Modifier.height(8.dp))
                             details()
                         } else {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                EffectsArtwork(artwork, Modifier.size(coverSize))
+                                EffectsArtwork(artwork, Modifier.size(coverSize), fullResolution = true)
                                 Box(Modifier.weight(1f)) { details() }
                             }
                         }

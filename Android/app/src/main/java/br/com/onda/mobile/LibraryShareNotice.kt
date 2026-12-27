@@ -18,9 +18,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
 
@@ -114,6 +116,9 @@ internal class LibraryShareController(private val context: Context, private val 
             .optJSONArray("files")?.objects().orEmpty()
         require(files.isNotEmpty()) { "Transferência indisponível." }
         receiveFolderLibrary(context, folder, offer.device.address, token, files) {}
+        withContext(Dispatchers.IO) {
+            FolderLibraryCache(java.io.File(context.filesDir, "folder-library")).invalidateIndexes()
+        }
         if (incoming?.id == offer.id) incoming = null
         receivedRevision++
         request(offer.device, "complete", id = offer.id)

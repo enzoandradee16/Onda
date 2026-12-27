@@ -2097,7 +2097,14 @@ class JukeboxBridge(QObject):
 
     def prepare_stream_effects(self):
         job = getattr(self, '_stream_preparation', None)
-        if not (self.model or {}).get('_stream') or self.model.get('_local_playback') or self.can_stream():
+        prepared = None
+        if (self.model or {}).get('_local_playback') and not self.can_stream():
+            if 0 <= self.queue_index < len(self.playlist):
+                entry = self.playlist[self.queue_index]
+                prepared = self._prepared.get(entry['id'])
+            if not prepared or prepared.get('_stream'):
+                return
+        elif not (self.model or {}).get('_stream') or self.can_stream():
             if job:
                 job.cancel()
                 self._stream_preparation = None
@@ -2109,7 +2116,7 @@ class JukeboxBridge(QObject):
 
         if job:
             job.cancel()
-        self._stream_preparation = StreamPreparation(self)
+        self._stream_preparation = StreamPreparation(self, prepared_model=prepared)
         self._stream_preparation.start()
 
     @Slot(int, str, object)
@@ -2251,6 +2258,7 @@ class JukeboxBridge(QObject):
                         (self.model or {}).get('_local_playback') == entry.get('source')
                         and self.model.get('_local_playback')
                         and self.playlist.index(entry) == self.queue_index
+                        and not self.can_stream()
                     ):
                         entry['restore_seconds'] = self.sourcePosition
                         self.activate_queued(
@@ -2744,10 +2752,17 @@ class JukeboxBridge(QObject):
                         ),
                     )
 
+                def output_gain():
+                    return self.playback_gain() * envelope.gain()
+
                 output = PcmOutput(progress=progress)
-                output.gain = lambda: self.playback_gain() * envelope.gain()
-                if not continuation and self.preferences.get('jukebox_gradual_transition', True):
-                    output.last_gain = 0.0
+                output.gain = output_gain
+                output.last_gain = (
+                    0.0 if envelope.outgoing is not None or (
+                        not continuation and self.preferences.get('jukebox_gradual_transition', True)
+                    )
+                    else output.gain()
+                )
                 while not cancel.is_set():
                     if not session.transitioning and not switch_requests.empty():
                         target_cache, seconds = switch_requests.get()
@@ -2788,7 +2803,7 @@ class JukeboxBridge(QObject):
                             heard_jumps = 0
                             cursor_initial = index
                             output = PcmOutput(progress=progress)
-                            output.gain = lambda: self.playback_gain() * envelope.gain()
+                            output.gain = output_gain
                             output.last_gain = gain
                     params = self._params
                     part = session.chunk(
@@ -2802,8 +2817,11 @@ class JukeboxBridge(QObject):
                         repeat_cache=(self.model or {}).get('cache') or '',
                     )
                     if continuation and part['pcm'] and envelope.outgoing is not None:
-                        envelope.finish_overlap()
-                    elif (
+                        # Keep the original until decoded effects are ready, then
+                        # release its queued audio before submitting the new PCM.
+                        envelope.finish_handoff()
+                        output.last_gain = self.playback_gain()
+                    if (
                         part['pcm']
                         and envelope.outgoing is not None
                         and envelope.fade_in is None

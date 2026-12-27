@@ -79,6 +79,7 @@ class AndroidStreamingParityTest {
             clients.shutdownNow()
             accepting.join(1000)
         }
+        fun save(file: java.io.File) { file.writeBytes(bytes) }
     }
     private fun audioCacheFiles() = (listOf(context.filesDir, context.cacheDir)).flatMap { root ->
         root.walkTopDown().filter {
@@ -86,6 +87,171 @@ class AndroidStreamingParityTest {
                 it.extension.lowercase() in setOf("wav", "mp3", "opus", "m4a", "flac")
         }.map { it.absolutePath }.toList()
     }.toSet()
+
+    @Test fun completedLocalAnalysisKeepsTheSameNativeOutputAndPosition() = runBlocking<Unit> {
+        withContext(Dispatchers.Main) {
+            OndaStore.initialize(context)
+            MobileEngine.initialize(context)
+        }
+        val settings = OndaStore.settings.value
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val gate = CompletableDeferred<Unit>()
+        val server = AudioServer()
+        val source = java.io.File(context.cacheDir, "analysis-continuation.wav")
+        server.save(source)
+        val cache = java.io.File(context.cacheDir, "analysis-continuation").apply { mkdirs() }
+        cache.resolve("analysis.json").writeText("{}")
+        lateinit var controller: JukeboxController
+        try {
+            withContext(Dispatchers.Main) {
+                OndaStore.settings.value = JSONObject(settings.toString())
+                    .put("jukebox_equalizer", JSONObject().put("enabled", false))
+                controller = JukeboxController(context, scope, {}, callOverride = { action, _, _ ->
+                    if (action == "jukebox_prepare") {
+                        gate.await()
+                        JSONObject().put("cache", cache.absolutePath).put("title", "Continuation fixture")
+                            .put("duration", 20).put("beats", JSONArray(listOf(0, 20)))
+                    } else JSONObject()
+                })
+                controller.stop()
+                controller.clearPlaybackQueue()
+                controller.normal = true
+                controller.effects.value = JSONObject().put("enabled", false)
+                controller.setVolume(0f)
+                controller.enqueueAll(listOf(JSONObject().put("title", "Continuation fixture")
+                    .put("_local_source", source.absolutePath)), playNow = true)
+            }
+            withTimeout(30000) { controller.audioReady.first { it } }
+            delay(300)
+            val output = JukeboxController::class.java.getDeclaredField("streaming").apply { isAccessible = true }
+            val previous = withContext(Dispatchers.Main) { output.get(controller) }
+            val position = controller.state.value.elapsed
+            assertNotNull(previous)
+            gate.complete(Unit)
+            withTimeout(30000) { controller.playbackQueue.first { it.firstOrNull()?.optString("_analysis") == "Pronta" } }
+            withContext(Dispatchers.Main) {
+                assertSame("Analysis must not replace a working native player", previous, output.get(controller))
+                assertTrue(controller.state.value.playing)
+                assertTrue(controller.audioReady.value)
+                assertTrue(controller.state.value.model!!.has("_local_playback"))
+                assertTrue(controller.state.value.elapsed >= position)
+            }
+        } finally {
+            withContext(Dispatchers.Main) {
+                runCatching { controller.close() }
+                scope.cancel()
+                gate.complete(Unit)
+                OndaStore.settings.value = settings
+            }
+            source.delete()
+            cache.resolve("analysis.json").delete()
+            cache.delete()
+            server.close()
+        }
+    }
+
+    @Test fun localPlaybackWaitsForEffectsAndAppliesLiveChanges() = runBlocking<Unit> {
+        withContext(Dispatchers.Main) {
+            OndaStore.initialize(context)
+            MobileEngine.initialize(context)
+        }
+        val settings = OndaStore.settings.value
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val server = AudioServer(60)
+        val source = java.io.File(context.cacheDir, "local-effects-fixture.wav")
+        server.save(source)
+        lateinit var controller: JukeboxController
+        var initialized = false
+        val effectsRequested = CompletableDeferred<Unit>()
+        val effectsReady = CompletableDeferred<Unit>()
+        var failEffects = false
+        try {
+            withContext(Dispatchers.Main) {
+                OndaStore.settings.value = JSONObject(settings.toString())
+                    .put("jukebox_equalizer", JSONObject().put("enabled", false))
+                controller = JukeboxController(context, scope, {}, callOverride = { action, config, id ->
+                    if (action == "jukebox_effects" && !effectsReady.isCompleted) {
+                        effectsRequested.complete(Unit)
+                        effectsReady.await()
+                    }
+                    if (action == "jukebox_effects" && failEffects) JSONObject().put("error_detail", "Fixture rendering failed")
+                    else withContext(Dispatchers.IO) {
+                        MobileEngine.call(context, id, action, config, EventCallback {})
+                    }
+                })
+                initialized = true
+                controller.clearPlaybackQueue()
+                controller.normal = true
+                controller.effects.value = JSONObject().put("enabled", false).put("speed", 75).put("reverb", 0)
+                controller.setVolume(0f)
+                controller.enqueueAll(listOf(JSONObject().put("title", "Local effects fixture")
+                    .put("_local_source", source.absolutePath).put("duration_ms", 60000)), playNow = true)
+            }
+            withTimeout(30000) { controller.audioReady.first { it } }
+            withTimeout(120000) { controller.playbackQueue.first { it.firstOrNull()?.optString("_analysis") == "Pronta" } }
+            withContext(Dispatchers.Main) { controller.setEffects("enabled", true) }
+            withTimeout(15000) { effectsRequested.await() }
+            withContext(Dispatchers.Main) {
+                assertTrue("Local player must keep playing until effects are prepared",
+                    controller.state.value.model!!.has("_local_playback"))
+                assertTrue(controller.state.value.effectsPending)
+            }
+            effectsReady.complete(Unit)
+            withTimeout(120000) {
+                val state = controller.state.first {
+                    it.effectsError.isNotBlank() || it.playbackError.isNotBlank() ||
+                        (it.model != null && !it.model.has("_stream") && it.playing && !it.effectsPending)
+                }
+                assertEquals("", state.effectsError)
+                assertEquals("", state.playbackError)
+            }
+            withTimeout(30000) { controller.audioReady.first { it } }
+            val cache = java.io.File(controller.state.value.model!!.getString("cache"))
+            withTimeout(30000) {
+                while (!cache.resolve("effects-75-0-False.wav").isFile) delay(100)
+            }
+            withContext(Dispatchers.Main) { controller.setEffects("speed", 125) }
+            withTimeout(30000) {
+                while (!cache.resolve("effects-125-0-False.wav").isFile) delay(100)
+            }
+            delay(750)
+            fun sourcePosition(): Double = controller.state.value.let {
+                controller.sessionSeconds(it.model, it.index, it.phase.toDouble())
+            }
+            val position = sourcePosition()
+            delay(3000)
+            val advanced = sourcePosition() - position
+            assertTrue("125% speed must advance over 3 source seconds in 3 seconds, got $advanced",
+                advanced > 3.0)
+            withContext(Dispatchers.Main) {
+                failEffects = true
+                controller.setEffects("reverb", 12)
+            }
+            withTimeout(10000) {
+                controller.state.first { it.effectsError.contains("Fixture rendering failed") }
+            }
+            assertTrue("A rendering error must preserve playback", controller.state.value.playing)
+            failEffects = false
+            withContext(Dispatchers.Main) { controller.setEffects("enabled", false) }
+            delay(1000)
+            val neutralPosition = sourcePosition()
+            delay(2000)
+            val neutralAdvanced = sourcePosition() - neutralPosition
+            assertTrue("Disabling effects must restore normal speed, got $neutralAdvanced",
+                neutralAdvanced in 1.65..2.35)
+            assertTrue(controller.state.value.playing)
+            assertEquals("", controller.state.value.effectsError)
+        } finally {
+            withContext(Dispatchers.Main) {
+                if (initialized) controller.close()
+                scope.cancel()
+                effectsReady.complete(Unit)
+                OndaStore.settings.value = settings
+            }
+            source.delete()
+            server.close()
+        }
+    }
 
     @Test fun corruptLocalStreamCacheFallsBackWithoutSearchingAgain() = runBlocking<Unit> {
         withContext(Dispatchers.Main) {
@@ -628,6 +794,7 @@ class AndroidStreamingParityTest {
                 controller.clearPlaybackQueue()
                 controller.normal =
                     true
+                controller.queueRepeat.value = "Uma"
                 controller.setVolume(0f)
                 controller.effects.value =
                     JSONObject().put("enabled", false).put("speed", 85).put("reverb", 10).put("keep_pitch", false)
@@ -650,14 +817,19 @@ class AndroidStreamingParityTest {
                 assertTrue(controller.state.value.effectsPending)
             }
             withTimeout(120000) {
-                controller.state.first {
-                    it.model != null && !it.model.has("_stream") && it.playing &&
-                        !it.effectsPending
+                val prepared = controller.state.first {
+                    it.effectsError.isNotBlank() || it.playbackError.isNotBlank() ||
+                        (it.model != null && !it.model.has("_stream") && it.playing && !it.effectsPending)
                 }
+                assertEquals("Effects preparation failed: $prepared", "", prepared.effectsError)
+                assertEquals("Playback failed: $prepared", "", prepared.playbackError)
             }
             withTimeout(15000) { controller.audioReady.first { it } }
             withContext(Dispatchers.Main) {
                 assertTrue(java.io.File(controller.state.value.model!!.getString("cache"), "audio.wav").isFile)
+                val pcm = JukeboxController::class.java.getDeclaredField("track").apply { isAccessible = true }
+                    .get(controller) as android.media.AudioTrack
+                assertTrue("PCM is ready only after the playback head advances", pcm.playbackHeadPosition != 0)
                 controller.setEffects("enabled", false)
                 assertTrue(controller.state.value.playing)
             }
@@ -681,6 +853,7 @@ class AndroidStreamingParityTest {
             withContext(Dispatchers.Main) {
                 if (initialized) {
                     controller.stop()
+                    controller.queueRepeat.value = "Desativada"
                     controller.clearPlaybackQueue()
                 }
                 OndaStore.settings.value =

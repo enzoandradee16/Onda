@@ -504,6 +504,33 @@ class OnlineControlsTests(unittest.TestCase):
             worker.assert_not_called()
         self.assertIs(bridge._stream_preparation, job)
 
+    def test_local_effects_wait_for_render_and_reuse_the_completed_analysis(self):
+        bridge = self.bridge
+        source = dict(self.streamed_model(), _local_playback='fixture.wav')
+        prepared = dict(source, cache='prepared-local')
+        prepared.pop('_stream')
+        prepared.pop('_local_playback')
+        bridge.model = source
+        bridge.playlist = [dict(id='local', kind='file', source='fixture.wav')]
+        bridge.queue_index = 0
+        bridge._prepared['local'] = prepared
+        bridge.online.position = 12
+        bridge.update_state(playing=True, paused=False)
+        with patch.object(bridge, 'start_worker') as worker, patch.object(bridge, 'activate_queued') as activate:
+            bridge.setEffects(dict(enabled=True, speed=100, reverb=25))
+            activate.assert_not_called()
+            self.assertIs(bridge.model, source)
+            self.assertTrue(bridge._state['effects_pending'])
+            job = bridge._stream_preparation
+            bridge.online.position = 13
+            with patch('online_audio.prepare_stream') as analyze, patch('playback_effects.prepare', return_value='') as render:
+                worker.call_args.args[0]()
+                analyze.assert_not_called()
+                render.assert_called_once_with('prepared-local', bridge._effects, job.cancelled.is_set)
+            self.app.processEvents()
+            activate.assert_called_once_with(0, prepared, auto_play=True, continuation=True)
+            self.assertEqual(bridge.playlist[0]['restore_seconds'], 13)
+
     def test_completed_preparation_switches_at_latest_position(self):
         job = self.begin_preparation()
         job.model = dict(job.source, cache='prepared-cache')

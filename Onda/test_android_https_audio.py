@@ -17,6 +17,7 @@ class AndroidHttpsAudioTests(unittest.TestCase):
                     ['-ca_file', '/private/cacert.pem', '-tls_verify', '1'],
                 )
                 self.assertEqual(network_input_options('/private/audio.wav'), [])
+                self.assertEqual(network_input_options('http://127.0.0.1/audio.wav'), [])
 
     def test_native_hls_enforces_cache_limit_and_cancellation(self):
         from jukebox import Cancelled

@@ -91,7 +91,7 @@ def read_audio(source):
 
 
 def cover_preview(source, size=240):
-    """Bounded PNG preview of embedded front artwork; never changes the audio."""
+    """PNG preview of embedded front artwork; size=None preserves its resolution."""
     import base64, io
     from mutagen import File
     from mutagen.id3 import ID3
@@ -125,7 +125,8 @@ def cover_preview(source, size=240):
         if not data:
             return ''
         with Image.open(io.BytesIO(data)) as image:
-            image.thumbnail((size, size), Image.Resampling.LANCZOS)
+            if size is not None:
+                image.thumbnail((size, size), Image.Resampling.LANCZOS)
             output = io.BytesIO()
             image.convert('RGB').save(output, format='PNG')
             return base64.b64encode(output.getvalue()).decode('ascii')

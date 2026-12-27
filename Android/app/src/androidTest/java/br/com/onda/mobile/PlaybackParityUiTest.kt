@@ -1,6 +1,7 @@
 package br.com.onda.mobile
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -47,8 +48,39 @@ class PlaybackParityUiTest {
                     store,
                     ViewModelProvider.AndroidViewModelFactory.getInstance(app)
                 )[OndaViewModel::class.java]
+            vm.jukebox.stop()
+            vm.jukebox.clearPlaybackQueue()
+            vm.jukebox.state.value = JukeboxState()
+            vm.jukebox.normal = true
+            vm.jukebox.effects.value = JSONObject().put("enabled", false).put("speed", 85).put("reverb", 25)
+            vm.jukebox.setVolume(0f)
+            vm.playbackQueueOpen.value = false
         }
         return vm
+    }
+    private fun openPlayback(vm: OndaViewModel, vararg files: File) {
+        compose.runOnUiThread { vm.openPlaybackFiles(files.map { it.path }) }
+        compose.waitUntil(60000) { vm.jukebox.state.value.playing && vm.jukebox.audioReady.value }
+    }
+    private fun showPlayback(vm: OndaViewModel) {
+        compose.setContent {
+            MaterialTheme {
+                val queueOpen by vm.playbackQueueOpen.collectAsState()
+                Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f)) {
+                        if (queueOpen) PlaybackQueuePage(vm) else PlaybackPage(vm)
+                    }
+                    AndroidPlaybackSurface(vm, queueIsVisible = queueOpen)
+                }
+            }
+        }
+    }
+    private fun cleanup(vm: OndaViewModel) {
+        compose.runOnUiThread {
+            vm.jukebox.stop()
+            vm.jukebox.clearPlaybackQueue()
+            store.clear()
+        }
     }
     private fun screenshot(name: String) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -86,170 +118,110 @@ class PlaybackParityUiTest {
         }
     }
 
-    @Test fun effectsTransportStaysVisibleAndPreservesPauseSeekAndStop() {
+    @Test fun unifiedTransportStaysVisibleAndPreservesPauseSeekAndStop() {
         val vm = model()
         val source = audio("parity-one.wav")
         try {
-            compose.runOnUiThread {
-                vm.storeLyrics(source.path, listOf(0.0 to "First", 10.0 to "Second"))
-                vm.effectsSource.value =
-                    source.path
-            }
-            compose.setContent {
-                MaterialTheme {
-                    Column(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f)) { EffectsPage(vm) }
-                        AndroidPlaybackSurface(vm)
-                    }
-                }
-            }
-            compose.onNodeWithTag("effects-volume").assertDoesNotExist()
-            compose.waitUntil(30000) { (vm.effectsInfo.value[source.path]?.optDouble("duration", 0.0) ?: 0.0) > 0 }
-            compose.onNodeWithTag("compact-player-toggle").assertIsDisplayed().performClick()
-            compose.waitUntil(60000) { vm.previewActive.value && !vm.effectsPreparing.value }
-            compose.waitUntil(10000) { vm.effectsPosition.value > .1 }
+            openPlayback(vm, source)
+            showPlayback(vm)
+            compose.onNodeWithTag("compact-player-toggle").assertIsDisplayed()
             val app = ApplicationProvider.getApplicationContext<android.app.Application>()
             val notifications = app.getSystemService(android.app.NotificationManager::class.java)
-            compose.waitUntil(10000) { notifications.activeNotifications.any { it.id == 14 } }
-            val notification = notifications.activeNotifications.first { it.id == 14 }.notification
-
+            compose.waitUntil(10000) { notifications.activeNotifications.any { it.id == 13 } }
+            val notification = notifications.activeNotifications.first { it.id == 13 }.notification
             @Suppress("DEPRECATION")
             val token = notification.extras.getParcelable<android.media.session.MediaSession.Token>(
                 android.app.Notification.EXTRA_MEDIA_SESSION
             )!!
             val media = android.media.session.MediaController(app, token)
-            assertEquals(source.path, EffectsPlaybackRuntime.state.value?.source)
             media.transportControls.pause()
-            compose.waitUntil(10000) { !vm.effectsPreviewEnabled.value }
+            compose.waitUntil(10000) { vm.jukebox.state.value.paused }
             media.transportControls.seekTo(5000)
-            compose.waitUntil(10000) { kotlin.math.abs(vm.effectsPosition.value - 5.0) < .1 }
-            media.transportControls.play()
-            compose.waitUntil(60000) {
-                vm.previewActive.value && !vm.effectsPreparing.value && vm.effectsPreviewEnabled.value
+            compose.waitUntil(10000) {
+                val state = vm.jukebox.state.value
+                kotlin.math.abs(vm.jukebox.sessionSeconds(state.model, state.index, state.phase.toDouble()) - 5.0) < .1
             }
+            media.transportControls.play()
+            compose.waitUntil(10000) { !vm.jukebox.state.value.paused && vm.jukebox.state.value.playing }
             compose.onNodeWithTag("compact-player-toggle").performClick()
-            compose.runOnIdle { assertFalse(vm.effectsPreviewEnabled.value) }
+            compose.waitUntil(10000) { vm.jukebox.state.value.paused }
             compose.onNodeWithTag("android-compact-player").performClick()
             compose.onNodeWithTag("android-expanded-player").assertIsDisplayed()
             compose.onNodeWithTag("expanded-album-cover").assertIsDisplayed()
-            compose.onNodeWithTag(
-                "expanded-player-timeline"
-            ).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) {
-                it(10f)
-            }
+            compose.onNodeWithTag("expanded-player-timeline")
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(10f) }
             compose.onNodeWithContentDescription("Recolher reprodução").performClick()
-            compose.runOnIdle { assertEquals(10.0, vm.effectsPosition.value, .1) }
-            compose.onNodeWithTag("compact-player-toggle").performClick()
-            compose.waitUntil(60000) { vm.previewActive.value && !vm.effectsPreparing.value }
-            compose.onNodeWithTag("effects-reverb").performScrollTo()
-            compose.onNodeWithTag("android-compact-player").assertIsDisplayed()
-            screenshot("paridade-efeitos.png")
-            compose.runOnIdle { vm.stopEffectsPlayback() }
             compose.runOnIdle {
-                assertFalse(vm.effectsPreviewEnabled.value)
-                assertEquals(0.0, vm.effectsPosition.value, .001)
+                val state = vm.jukebox.state.value
+                assertEquals(10.0, vm.jukebox.sessionSeconds(state.model, state.index, state.phase.toDouble()), .1)
+            }
+            compose.onNodeWithTag("compact-player-toggle").performClick()
+            compose.waitUntil(10000) { !vm.jukebox.state.value.paused && vm.jukebox.audioReady.value }
+            compose.onNodeWithTag("playback-search-input").performScrollTo()
+            compose.onNodeWithTag("android-compact-player").assertIsDisplayed()
+            screenshot("paridade-reproducao.png")
+            compose.runOnIdle { vm.jukebox.stop() }
+            compose.runOnIdle {
+                assertFalse(vm.jukebox.state.value.playing)
+                assertFalse(vm.jukebox.audioReady.value)
+                assertTrue(vm.jukebox.currentQueueId.value.isNotBlank())
             }
         } finally {
-            compose.runOnUiThread { store.clear() }
+            cleanup(vm)
             source.delete()
         }
     }
 
-    @Test fun playbackTabsKeepTheirOwnMusicWhenSelectionAndTabChange() {
+    @Test fun playbackModesAndEffectsKeepTheSameMusicAndQueue() {
         val vm = model()
-        val effects = audio("effects-independent.wav")
-        val jukebox = audio("jukebox-independent.wav")
-        val original = vm.jukebox.state.value
+        val first = audio("mode-first.wav")
+        val second = audio("mode-second.wav")
         try {
-            compose.runOnUiThread {
-                vm.effectsSource.value = effects.path
-                vm.appendEffectsFiles(listOf(effects.path))
-                vm.playbackMode.value = 0
-                vm.jukebox.state.value =
-                    JukeboxState(model = JSONObject().put("source", jukebox.path), title = "Jukebox independente")
+            openPlayback(vm, first, second)
+            val current = vm.jukebox.currentQueueId.value
+            showPlayback(vm)
+            compose.onNodeWithText("Jukebox infinito").performScrollTo().performClick()
+            compose.runOnIdle {
+                assertFalse(vm.jukebox.normal)
+                assertEquals(current, vm.jukebox.currentQueueId.value)
+                assertEquals(listOf(first.path, second.path), vm.jukebox.playbackQueue.value.map { it.optString("_local_source") })
             }
-            compose.setContent { MaterialTheme { PlaybackPage(vm) } }
             compose.onNodeWithText("Jukebox infinito").performClick()
-            compose.onNodeWithText("Reprodução normal").assertExists()
-            compose.runOnIdle { vm.jukebox.normal = true }
+            compose.onNodeWithText("Efeitos").performScrollTo().performClick()
             compose.runOnIdle {
                 assertTrue(vm.jukebox.normal)
-                assertEquals(effects.path, vm.effectsSource.value)
-                assertEquals(listOf(effects.path), vm.effectsPlaylist.value)
-                assertSameFile(jukebox, vm.jukebox.state.value.model?.optString("source"))
-            }
-            compose.onNodeWithText("Efeitos").performClick()
-            compose.runOnIdle {
-                assertEquals(effects.path, vm.effectsSource.value)
-                assertSameFile(jukebox, vm.jukebox.state.value.model?.optString("source"))
+                assertTrue(vm.jukebox.effects.value.optBoolean("enabled"))
+                assertEquals(current, vm.jukebox.currentQueueId.value)
+                assertEquals(2, vm.jukebox.playbackQueue.value.size)
             }
         } finally {
-            compose.runOnUiThread {
-                vm.jukebox.normal = false
-                vm.jukebox.state.value = original
-                store.clear()
-            }
-            effects.delete()
-            jukebox.delete()
+            cleanup(vm)
+            first.delete()
+            second.delete()
         }
     }
 
-    @Test fun switchingTabsKeepsEffectsPlayingAndEachPageCanTakeOverPlayback() {
+    @Test fun openingAndClosingTheUnifiedQueueKeepsMusicPlaying() {
         val vm = model()
-        val effects = audio("effects-handoff.wav")
-        val jukebox = audio("jukebox-handoff.wav")
+        val source = audio("queue-navigation.wav")
         try {
-            compose.runOnUiThread {
-                vm.effectsSource.value = effects.path
-                vm.playbackMode.value = 0
-            }
-            compose.setContent {
-                MaterialTheme {
-                    Column(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f)) { PlaybackPage(vm) }
-                        AndroidPlaybackSurface(vm)
-                    }
-                }
-            }
-            compose.waitUntil(30000) { (vm.effectsInfo.value[effects.path]?.optDouble("duration", 0.0) ?: 0.0) > 0 }
-            compose.onNodeWithTag("effects-page-play").assertDoesNotExist()
-            compose.onNodeWithTag("compact-player-toggle").performClick()
-            compose.waitUntil(60000) { vm.previewActive.value && !vm.effectsPreparing.value }
-            var rendered = ""
-            compose.runOnIdle { rendered = vm.previewUrl.value }
-            compose.onNodeWithText("Jukebox infinito").performClick()
+            openPlayback(vm, source)
+            val current = vm.jukebox.currentQueueId.value
+            showPlayback(vm)
+            compose.onNodeWithTag("compact-player-queue").performClick()
+            compose.onNodeWithTag("playback-queue-page").assertIsDisplayed()
             compose.runOnIdle {
-                assertTrue(vm.effectsPreviewEnabled.value)
-                assertEquals(rendered, vm.previewUrl.value)
-                vm.jukebox.prepare(jukebox.path)
+                assertTrue(vm.jukebox.state.value.playing)
+                assertFalse(vm.jukebox.state.value.paused)
+                assertEquals(current, vm.jukebox.currentQueueId.value)
             }
-            compose.waitUntil(120000) { vm.jukebox.state.value.model != null && !vm.jukebox.state.value.busy }
-            compose.onNodeWithTag("jukebox-page-play").performScrollTo().performClick()
-            compose.waitUntil(10000) {
-                vm.jukebox.state.value.playing && !vm.jukebox.state.value.paused &&
-                    !vm.effectsPreviewEnabled.value
-            }
-            compose.onNodeWithTag("jukebox-page-play").assertDoesNotExist()
-            compose.onNodeWithText("Efeitos").performClick()
-            compose.onNodeWithTag("effects-page-play").performScrollTo().performClick()
-            compose.waitUntil(60000) {
-                vm.previewActive.value && !vm.effectsPreparing.value && vm.jukebox.state.value.paused
-            }
-            compose.onNodeWithText("Jukebox infinito").performClick()
-            compose.onNodeWithTag("jukebox-page-play").performScrollTo().performClick()
-            compose.waitUntil(10000) { !vm.jukebox.state.value.paused && !vm.effectsPreviewEnabled.value }
-            compose.runOnIdle {
-                assertEquals(effects.path, vm.effectsSource.value)
-                assertSameFile(jukebox, vm.jukebox.state.value.model?.optString("source"))
-            }
+            compose.onNodeWithTag("compact-player-queue").performClick()
+            compose.onNodeWithTag("playback-queue-page").assertDoesNotExist()
+            compose.onNodeWithTag("unified-open-queue").assertExists()
+            compose.runOnIdle { assertEquals(current, vm.jukebox.currentQueueId.value) }
         } finally {
-            compose.runOnUiThread {
-                vm.jukebox.stop()
-                vm.stopEffectsPlayback()
-                store.clear()
-            }
-            effects.delete()
-            jukebox.delete()
+            cleanup(vm)
+            source.delete()
         }
     }
 
@@ -352,93 +324,66 @@ class PlaybackParityUiTest {
         }
     }
 
-    @Test fun effectsQueueReordersWithoutChangingTheSelectedFile() {
+    @Test fun unifiedQueueReordersAndClearsUpcomingWithoutChangingTheSelectedFile() {
         val vm = model()
         val first = audio("parity-first.wav")
         val second = audio("parity-second.wav")
         try {
-            compose.runOnUiThread {
-                vm.appendEffectsFiles(listOf(first.path, second.path))
-                vm.effectsSource.value =
-                    first.path
-                vm.storeLyrics(first.path, emptyList())
-            }
-            compose.setContent {
-                MaterialTheme {
-                    Column(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f)) { EffectsPage(vm) }
-                        AndroidPlaybackSurface(vm)
-                    }
-                }
-            }
-            compose.onNodeWithText("Fila (2)").assertDoesNotExist()
+            openPlayback(vm, first, second)
+            val current = vm.jukebox.currentQueueId.value
+            showPlayback(vm)
             compose.onNodeWithTag("compact-player-queue").performClick()
-            compose.onNodeWithTag("effects-queue-panel").assertExists()
+            compose.onNodeWithTag("playback-queue-page").assertIsDisplayed()
             compose.runOnIdle {
-                vm.moveEffectsTrack(0, 1)
-                assertEquals(first.path, vm.effectsSource.value)
-                assertEquals(listOf(second.path, first.path), vm.effectsPlaylist.value)
-            }
-            compose.runOnIdle {
-                vm.clearEffectsQueue()
-                assertEquals(first.path, vm.effectsSource.value)
-                assertTrue(vm.effectsPlaylist.value.isEmpty())
+                vm.jukebox.moveQueued(0, 1)
+                assertEquals(current, vm.jukebox.currentQueueId.value)
+                assertEquals(listOf(second.path, first.path), vm.jukebox.playbackQueue.value.map { it.optString("_local_source") })
+                vm.jukebox.clearPlaybackQueue(keepCurrent = true)
+                assertEquals(current, vm.jukebox.currentQueueId.value)
+                assertEquals(listOf(first.path), vm.jukebox.playbackQueue.value.map { it.optString("_local_source") })
+                assertTrue(vm.jukebox.state.value.playing)
             }
         } finally {
-            compose.runOnUiThread { store.clear() }
+            cleanup(vm)
             first.delete()
             second.delete()
         }
     }
 
-    @Test fun effectsTrackChangeOverlapsBothOutputsAndStopReleasesTheTail() {
+    @Test fun unifiedTrackChangeOverlapsBothOutputsAndStopReleasesTheTail() {
         val vm = model()
         val first = audio("parity-fade-first.wav")
         val second = audio("parity-fade-second.wav")
         try {
             compose.runOnUiThread {
-                OndaStore.saveSettings(
-                    JSONObject(OndaStore.settings.value.toString()).put("jukebox_transition_seconds", 3)
-                )
-                vm.appendEffectsFiles(listOf(first.path, second.path))
-                vm.effectsSource.value = first.path
-                vm.storeLyrics(first.path, emptyList())
-                vm.storeLyrics(second.path, emptyList())
+                OndaStore.saveSettings(JSONObject(OndaStore.settings.value.toString()).put("jukebox_transition_seconds", 3))
             }
-            compose.setContent {
-                MaterialTheme {
-                    Column(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f)) { EffectsPage(vm) }
-                        AndroidPlaybackSurface(vm)
-                    }
-                }
-            }
-            compose.waitUntil(30000) { vm.effectsInfo.value.size >= 2 }
-            compose.onNodeWithTag("compact-player-toggle").performClick()
-            compose.waitUntil(60000) { vm.previewActive.value && !vm.effectsPreparing.value }
-            compose.waitUntil(60000) { vm.isEffectsTrackPreloaded(second.path, 85, 25, false) }
-            lateinit var outgoing: androidx.media3.exoplayer.ExoPlayer
-            compose.runOnIdle { outgoing = vm.player }
+            openPlayback(vm, first, second)
+            showPlayback(vm)
+            compose.waitUntil(60000) { vm.jukebox.playbackQueue.value.getOrNull(1)?.optString("_analysis") == "Pronta" }
+            val next = vm.jukebox.playbackQueue.value[1].optString("_queue_id")
+            val streaming = JukeboxController::class.java.getDeclaredField("streaming").apply { isAccessible = true }
+            val tail = JukeboxController::class.java.getDeclaredField("outgoingStream").apply { isAccessible = true }
+            lateinit var previous: Any
+            compose.runOnIdle { previous = streaming.get(vm.jukebox)!! }
             compose.onNodeWithTag("android-compact-player").performClick()
             compose.onNodeWithTag("expanded-player-next").performClick()
-            compose.waitUntil(60000) {
-                var both = false
-                compose.runOnUiThread {
-                    both =
-                        vm.player !== outgoing && vm.player.isPlaying && outgoing.isPlaying
-                }
-                both
-            }
-            compose.runOnIdle { vm.stopEffectsPlayback() }
+            compose.waitUntil(10000) { vm.jukebox.currentQueueId.value == next && vm.jukebox.audioReady.value }
             compose.runOnIdle {
-                assertFalse(outgoing.isPlaying)
-                assertFalse(vm.player.isPlaying)
-                assertEquals(0.0, vm.effectsPosition.value, .001)
+                assertSame(previous, tail.get(vm.jukebox))
+                assertTrue(vm.jukebox.state.value.playing)
+                vm.jukebox.stop()
+                assertFalse(vm.jukebox.state.value.playing)
+                assertNull(tail.get(vm.jukebox))
+                assertNull(streaming.get(vm.jukebox))
+                assertFalse(vm.jukebox.audioReady.value)
             }
         } finally {
-            compose.runOnUiThread { store.clear() }
+            cleanup(vm)
             first.delete()
             second.delete()
         }
     }
+
+
 }

@@ -1,5 +1,15 @@
 # Histórico de versões
 
+## 1.3.3 — 2026-12-27
+
+- Biblioteca Local no Windows e Android, com transferência de músicas entre dispositivos e acesso pelo grupo Biblioteca.
+- Visualizações em lista e grade, tamanhos de cards, capas em resolução original e filtros persistentes; índice local salvo para agilizar a reabertura.
+- Melhorias de desempenho nas listas, na abertura e troca de abas, na edição em lote e na importação de playlists.
+- A fila de downloads libera vagas enquanto aguarda a escolha de uma versão.
+- Correções na aplicação de efeitos e na continuidade da reprodução local e por streaming; no PC, percentual de velocidade consistente e troca de saída sem sobreposição prolongada.
+- Preferência por canais do artista com sufixo Tema ou Topic entre resultados compatíveis do YouTube, incluindo buscas para reprodução, com alternativa em outros canais.
+- Windows 1.3.3.0; Android 1.3.3, código 41.
+
 ## 1.3.2 — 2026-12-04
 
 - Melhora a edição de metadados em lote e a página Coleção no Windows e no Android.

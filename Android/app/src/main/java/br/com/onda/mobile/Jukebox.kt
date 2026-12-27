@@ -715,7 +715,7 @@ internal class JukeboxController(
                         updateQueue(id, "Pronta")
                         if (priorityQueueId == id) priorityQueueId = ""
                         val provisional = state.value
-                        if (autoplayQueueId != id && currentQueueId.value == id && provisional.model?.has("_local_playback") == true) {
+                        if (autoplayQueueId != id && currentQueueId.value == id && provisional.model?.has("_local_playback") == true && !canStream()) {
                             val index = playbackQueue.value.indexOfFirst { it.optString("_queue_id") == id }
                             playbackQueue.value.getOrNull(index)?.put("_restore_seconds", provisional.elapsed)
                             playQueued(index, autoPlay = provisional.playing && !provisional.paused, continuation = true)
@@ -1051,7 +1051,18 @@ internal class JukeboxController(
         sourceChangeId = ""
         val current = state.value
         val original = current.model ?: return
-        if (original.has("_local_playback")) return
+        val localPlayback = original.has("_local_playback")
+        val localPrepared = if (localPlayback) preparedModels[currentQueueId.value] else null
+        if (localPlayback) {
+            if (canStream()) {
+                state.update { it.copy(effectsPending = false, effectsError = "") }
+                return
+            }
+            if (localPrepared == null || localPrepared.has("_stream")) {
+                state.update { it.copy(effectsPending = true, effectsError = "") }
+                return
+            }
+        }
         val row = playbackQueue.value.firstOrNull { it.optString("_queue_id") == currentQueueId.value } ?: return
         val remoteSource =
             row.cleanString("source_url").let { it.startsWith("https://") || it.startsWith("http://") } &&
@@ -1069,7 +1080,7 @@ internal class JukeboxController(
             val id = "playback-source-" + UUID.randomUUID()
             sourceChangeId = id
             try {
-                val model = if (wantStream) call("jukebox_stream_resolve", OndaStore.config().put("record", row), id)
+                val model = localPrepared ?: if (wantStream) call("jukebox_stream_resolve", OndaStore.config().put("record", row), id)
                 else call("jukebox_transfer_prepare", OndaStore.config().put("model", original), id)
                 if (!wantStream && playbackEffectsActive(effects.value)) {
                     val prepared =
@@ -1194,14 +1205,14 @@ internal class JukeboxController(
                             val pcm = outgoingPcm
                             streamFade = scope.launch {
                                 try {
-                                    val steps = if (continuation) 1 else transitionSeconds() * 20
+                                    val steps = if (continuation) 4 else transitionSeconds() * 20
                                     for (step in 1..steps) {
                                         while (state.value.paused)delay(50)
                                         streamGain = step.toFloat() / steps
                                         applyGain()
                                         old?.volume(volume.value * (1f - streamGain))
                                         pcm?.volume(volume.value * (1f - streamGain))
-                                        if (!continuation) delay(50)
+                                        delay(50)
                                     }
                                 } finally {
                                     old?.close()
@@ -1323,7 +1334,6 @@ internal class JukeboxController(
         val preparationRevision = revision
         effectPreparation = scope.launch {
             delay(400)
-            if (!playbackEffectsActive(effects.value)) return@launch
             val settings = JSONObject(effects.value.toString())
             val models = listOfNotNull(state.value.model).filter { !it.has("_stream") }
             for (model in models) {
@@ -1331,11 +1341,23 @@ internal class JukeboxController(
                 val id = "playback-effects-" + UUID.randomUUID()
                 effectPreparationId = id
                 try {
-                    call(
-                        "jukebox_effects",
-                        JSONObject().put("cache", model.getString("cache")).put("effects", settings),
-                        id
-                    )
+                    state.update { it.copy(effectsPending = playbackEffectsActive(settings), effectsError = "") }
+                    if (playbackEffectsActive(settings)) {
+                        val prepared = call(
+                            "jukebox_effects",
+                            JSONObject().put("cache", model.getString("cache")).put("effects", settings),
+                            id
+                        )
+                        check(prepared.optString("error_detail").isBlank()) { prepared.optString("error_detail") }
+                    }
+                    ensureActive()
+                    if (preparationRevision != revision || settings.toString() != effects.value.toString()) break
+                    // Discard the queued PCM rendered with the previous settings.
+                    val current = state.value
+                    if (current.playing && current.model === model) {
+                        seekSeconds(sessionSeconds(model, current.index, current.phase.toDouble()))
+                    }
+                    state.update { it.copy(effectsPending = false, effectsError = "") }
                 } catch (
                     e: CancellationException
                 ) {
@@ -1345,6 +1367,7 @@ internal class JukeboxController(
                         settings.toString() == effects.value.toString()
                     ) state.update {
                         it.copy(
+                            effectsPending = false,
                             effectsError = uiExceptionMessage(e, "Não foi possível preparar os efeitos desta música.")
                         )
                     }
@@ -2048,14 +2071,14 @@ internal class JukeboxController(
             val pcm = outgoingPcm
             try {
                 while (!audioReady.value && state.value.playing)delay(20)
-                val steps = if (fade) transitionSeconds() * 20 else 1
+                val steps = if (fade) transitionSeconds() * 20 else if (continuation && keep) 4 else 1
                 repeat(steps) {
                     while (state.value.paused)delay(50)
                     startGain = (it + 1) / steps.toFloat()
                     applyGain()
                     old?.volume(volume.value * (1f - startGain))
                     pcm?.volume(volume.value * (1f - startGain))
-                    if (fade) delay(50)
+                    if (steps > 1) delay(50)
                 }
             } finally {
                 old?.close()
@@ -2112,6 +2135,7 @@ internal class JukeboxController(
                     if (now - lastProgress < 40 || own != revision || activeSeek != seekEpoch.get()) return
                     lastProgress = now
                     val played = output.playbackHeadPosition.toLong() and 0xffffffffL
+                    if (played > 0) audioReady.value = true
                     fun announce(end: Long, packet: JSONObject) {
                         val cache = packet.optString("track_changed")
                         if (cache.isBlank()) return
@@ -2294,7 +2318,6 @@ internal class JukeboxController(
                         require(count >= 0) { "A saída de áudio foi interrompida." }
                         if (count == 0) delay(5) else {
                             offset += count
-                            if (own == revision) audioReady.value = true
                         }
                         progress()
                     }

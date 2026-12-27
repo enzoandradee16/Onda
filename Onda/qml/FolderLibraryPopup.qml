@@ -22,7 +22,7 @@ Pane {
     readonly property int activeFilters: Number(durationFilter.currentIndex > 0)
         + Number(addedFilter.currentIndex > 0) + Number(modifiedFilter.currentIndex > 0)
     readonly property var folders: workspace.optionValue(workspace.optionsRevision, "folderLibraryFolders") || []
-    readonly property var rows: visible ? workspace.optionValue(workspace.optionsRevision, "folderLibraryRows") || [] : []
+    readonly property var rows: workspace.folderLibraryRows
     readonly property bool scanning: workspace.activityValue(workspace.statusRevision, "busy").includes("folder_library_scan")
     readonly property string receiveFolder: workspace.optionValue(workspace.optionsRevision, "folderLibraryReceiveFolder") || ""
     readonly property string sendStatus: workspace.optionValue(workspace.optionsRevision, "folderLibrarySendStatus") || ""
@@ -48,7 +48,7 @@ Pane {
         selected = extendSelection ? selected.concat(range.filter(path => !selected.includes(path))) : range
     }
 
-    Component.onCompleted: workspace.invoke("folder_library_reload", {})
+    Component.onCompleted: workspace.invoke("folder_library_reload", {cached: true})
     background: null
     contentItem: ColumnLayout {
         RowLayout {
@@ -227,7 +227,8 @@ Pane {
             Layout.fillHeight: true
             readonly property real contentAreaWidth: Math.max(0, width - 20)
             readonly property real targetWidth: (library.cardSize === "Pequeno" ? 220 : library.cardSize === "Grande" ? 320 : 260) * bridge.fontScale
-            cellWidth: library.grid ? Math.min(contentAreaWidth, targetWidth) : contentAreaWidth
+            readonly property int columns: Math.max(1, Math.floor(contentAreaWidth / targetWidth))
+            cellWidth: library.grid ? contentAreaWidth / columns : contentAreaWidth
             cellHeight: library.grid ? cellWidth + Math.ceil(142 * bridge.fontScale) : Math.max(library.coverSize, 40 * bridge.fontScale) + (library.cardSize === "Pequeno" ? 12 : 18)
             clip: true
             ScrollBar.vertical: OndaScrollBar {}
@@ -328,7 +329,7 @@ Pane {
                             anchors.fill: parent
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
-                            source: modelData.cover ? "data:image/png;base64," + modelData.cover : ""
+                            source: !library.grid && modelData.cover ? "data:image/png;base64," + modelData.cover : ""
                         }
                         LineIcon {
                             anchors.centerIn: parent
@@ -414,7 +415,7 @@ Pane {
                             anchors.fill: parent
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
-                            source: modelData.cover ? "data:image/png;base64," + modelData.cover : ""
+                            source: library.grid && modelData.cover ? "data:image/png;base64," + modelData.cover : ""
                         }
                         LineIcon { anchors.centerIn: parent; glyph: "music"; ink: bridge.palette.muted; visible: gridArtwork.status !== Image.Ready }
                     }

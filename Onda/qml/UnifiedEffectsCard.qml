@@ -53,6 +53,8 @@ Card {
                 Layout.fillWidth: true
                 from: 50
                 to: 150
+                stepSize: 1
+                snapMode: Slider.SnapAlways
                 value: workspace.optionValue(workspace.optionsRevision, "speed")
                 Accessible.name: bridge.translate("Velocidade")
                 onMoved: if (!pressed)

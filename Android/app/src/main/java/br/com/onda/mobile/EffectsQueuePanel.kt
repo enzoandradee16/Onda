@@ -22,13 +22,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Size
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.FilterQuality
 import org.json.JSONObject
 import kotlinx.coroutines.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 
-@Composable internal fun EffectsArtwork(info: JSONObject, modifier: Modifier = Modifier) {
+@Composable internal fun EffectsArtwork(info: JSONObject, modifier: Modifier = Modifier, fullResolution: Boolean = false) {
     val encoded = info.optString("cover")
     val coverUrl = info.optJSONObject("record")?.optString("cover_url").orEmpty()
     val cover =
@@ -37,6 +41,11 @@ import androidx.compose.ui.text.input.ImeAction
                 it.isNotBlank()
             } else runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
         }
+    val context = LocalContext.current
+    val model = remember(cover, fullResolution, context) {
+        if (fullResolution && cover != null) ImageRequest.Builder(context).data(cover).size(Size.ORIGINAL).build()
+        else cover
+    }
     Surface(
         modifier.clip(RoundedCornerShape(12.dp)),
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -44,7 +53,8 @@ import androidx.compose.ui.text.input.ImeAction
     ) {
         if (cover !=
             null
-        ) AsyncImage(cover, translateUi("Capa do álbum"), Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        ) AsyncImage(model, translateUi("Capa do álbum"), Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+            filterQuality = if (fullResolution) FilterQuality.High else FilterQuality.Low)
         else Box(contentAlignment = Alignment.Center) { OndaIcon("album", modifier = Modifier.size(32.dp)) }
     }
 }

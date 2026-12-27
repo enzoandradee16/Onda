@@ -38,9 +38,9 @@ def image_details(source):
 
 def perform(action, config, cancel, emit):
     if action == 'folder_library_scan':
-        from folder_library import scan_folders
+        from folder_library import load_folder_index
 
-        return scan_folders(config['folders'], cancel)
+        return load_folder_index(config['folders'], cancel, config['index_directory'], config.get('refresh', False))
     if action == 'folder_library_transfer':
         from folder_library import prepare_transfer
 

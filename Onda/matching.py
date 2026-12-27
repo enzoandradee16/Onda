@@ -329,6 +329,7 @@ def score_candidate(record, candidate):
 
 def select_candidate(record, entries, *, prefer_best=False):
     from edition_evidence import differences
+    from search_evidence import artist_topic_channel
 
     entries = list(
         {
@@ -420,7 +421,7 @@ def select_candidate(record, entries, *, prefer_best=False):
         raise NoCompatibleMatch(
             "Nenhuma versão suficientemente compatível no YouTube. Confira título, artista e versão da faixa."
         )
-    ranked.sort(key=lambda row: row[0], reverse=True)
+    ranked.sort(key=lambda row: (artist_topic_channel(record, row[1]), row[0]), reverse=True)
     candidates = [
         {
             **entry,
@@ -434,6 +435,9 @@ def select_candidate(record, entries, *, prefer_best=False):
     if record.get('_verified_artist_aliases'):
         for candidate in candidates:
             candidate['_verified_artist_aliases'] = record['_verified_artist_aliases']
+    for candidate in candidates:
+        if artist_topic_channel(record, candidate):
+            candidate['match_reasons'].append('Canal Tema/Topic correspondente ao artista')
     remembered = next(
         (row for row in candidates if choices.get(row['id']) is True), None
     )
@@ -455,7 +459,9 @@ def select_candidate(record, entries, *, prefer_best=False):
         evidence = alias_evidence(record['artists'][0], identity, record)
         if evidence:
             candidate['artist_alias'] = evidence
-    if not prefer_best and len(ranked) > 1 and ranked[0][0] - ranked[1][0] < 0.04:
+    if (not prefer_best and len(ranked) > 1
+            and artist_topic_channel(record, ranked[0][1]) == artist_topic_channel(record, ranked[1][1])
+            and ranked[0][0] - ranked[1][0] < 0.04):
         raise AmbiguousMatch(candidates)
     return candidates[0]
 

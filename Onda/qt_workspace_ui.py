@@ -53,6 +53,7 @@ class DesktopWorkspace(QObject):
 
     changed = Signal()
     optionsChanged = Signal()
+    folderLibraryRowsChanged = Signal()
     metadataClipboardChanged = Signal()
     settingsChanged = Signal()
     discordPresenceChanged = Signal()
@@ -457,6 +458,10 @@ class DesktopWorkspace(QObject):
     def optionValue(self, revision, key):
         # A binding reads one option, not all queues, search results and images.
         return self.options.get(key)
+
+    @Property('QVariantList', notify=folderLibraryRowsChanged)
+    def folderLibraryRows(self):
+        return self.options.get('folderLibraryRows', [])
 
     @Property('QVariantMap', notify=optionsChanged)
     def values(self):
@@ -869,6 +874,8 @@ class DesktopWorkspace(QObject):
         if key != original_key:
             self.options[original_key] = value
         self.options[key] = value
+        if key == 'folderLibraryRows':
+            self.folderLibraryRowsChanged.emit()
         if key in ('speed', 'reverb', 'keep_pitch', 'effectsEnabled', 'pitch_shift'):
             self.sync_unified_effects()
         if key == 'imageUrl':
@@ -913,6 +920,13 @@ class DesktopWorkspace(QObject):
             self.preview_timer.start()
 
     def sync_unified_effects(self):
+        from playback_effects import clean
+
+        try:
+            speed = int(float(self.options['speed']) + 0.5)
+        except (ValueError, TypeError, OverflowError):
+            speed = 85
+        self.options['speed'] = clean({'speed': speed})['speed']
         self.bridge.setEffects(
             dict(
                 enabled=self.options.get('effectsEnabled', False),
@@ -3186,7 +3200,11 @@ class DesktopWorkspace(QObject):
             path.write_text(json.dumps(folders), encoding='utf8')
         self.setOption('folderLibraryFolders', folders)
         self.run_task(
-            'folder_library_scan', {'folders': folders},
+            'folder_library_scan', {
+                'folders': folders,
+                'index_directory': str(path.with_name('folder-library-index')),
+                'refresh': action == 'folder_library_reload' and not params.get('cached', False),
+            },
             lambda rows: self.setOption('folderLibraryRows', rows),
         )
 
@@ -7164,9 +7182,9 @@ class DesktopWorkspace(QObject):
                 }
                 for index, key in enumerate(members)
             )
-            if group_key == 'tools':
+            if group_key == 'library':
                 position = next(
-                    (index + 1 for index, row in enumerate(rows) if row.get('key') == 'converter'),
+                    (index + 1 for index, row in enumerate(rows) if row.get('key') == 'playlists'),
                     len(rows),
                 )
                 rows.insert(position, {'name': PAGES['folder_library'], 'key': 'folder_library',

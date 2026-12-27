@@ -24,6 +24,8 @@ class OnlinePlayback:
         self.fade_in = None
         self.fade_out = None
         self.fade_paused_at = None
+        self.stopped = threading.Event()
+        self.stopped.set()
 
     def pause_fade(self, paused):
         if self.fade_in is None and self.fade_out is None and self.outgoing is None:
@@ -48,6 +50,12 @@ class OnlinePlayback:
             old.cancel()
         self.fade_in = None
         self.fade_paused_at = None
+
+    def finish_handoff(self):
+        old = self.outgoing
+        self.finish_overlap()
+        if old:
+            old.stopped.wait(0.25)
 
     def gain(self):
         now = (
@@ -118,6 +126,7 @@ class OnlinePlayback:
         bridge.paused.clear()
         cancel = bridge.cancelled
         self.worker_cancel = cancel
+        self.stopped.clear()
         revision = bridge.revision
         descriptor = dict(bridge.model['_stream'])
         local_path = bridge.model.get('_local_playback')
@@ -324,6 +333,7 @@ class OnlinePlayback:
                 self.finish_overlap()
                 if output:
                     output.close()
+                self.stopped.set()
                 with self.lock:
                     if self.reader is reader:
                         self.reader = None
@@ -342,11 +352,12 @@ class OnlinePlayback:
 class StreamPreparation:
     """An independent job: transport stays live until analysis and effects are ready."""
 
-    def __init__(self, bridge):
+    def __init__(self, bridge, prepared_model=None):
         self.bridge = bridge
         self.cancelled = threading.Event()
         self.source = None
         self.model = None
+        self.prepared_model = prepared_model
 
     def cancel(self):
         self.cancelled.set()
@@ -360,7 +371,7 @@ class StreamPreparation:
         self.cancelled = threading.Event()
         cancel = self.cancelled
         self.source = source
-        self.model = None
+        self.model = self.prepared_model
         config = dict(bridge.config())
         bridge.update_state(effects_pending=True, effects_error='')
 
